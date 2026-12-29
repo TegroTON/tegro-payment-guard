@@ -1,0 +1,17 @@
+# Changelog
+
+The examples here and the [dataset on Hugging Face](https://huggingface.co/datasets/Tegro/payment-guard) change together.
+
+## 0.1.3 - 2026-12-29
+- TON and USDT examples: a transfer that arrives after the order has expired still pays it, as in the reference module.
+- README says how the examples were made.
+
+## 0.1.2 - 2026-12-29
+- Examples: six pairs about TON and USDT deposits, 27 pairs in total. Ids of the older rows did not change.
+- Dataset: new column `same_code_as` marks rows with repeated code.
+
+## 0.1.1 - 2026-12-29
+- One install command for Codex, Claude Code, Cursor and Gemini CLI. The skill describes the three roles.
+
+## 0.1.0 - 2026-12-29
+- First release: the skill, three agents, 45 checks, 21 pairs of examples.

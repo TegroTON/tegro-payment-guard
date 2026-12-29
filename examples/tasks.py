@@ -349,16 +349,19 @@ TXC = ("`tx` comes from our own TON indexer over a trusted channel, never from t
        "amount (integer, smallest units: TON has 9 decimals, USDT has 6), comment (typed by the payer). "
        "`cfg` holds our wallet address, the contract address of USDT and the number of confirmations we require. After 202 the indexer reports the transaction again later. "
        "Each call runs in one database transaction. ")
-ORDERC = TXC + "The payer puts the order id in the comment. Support handles transfers that match no pending order."
+ORDERC = TXC + "The payer puts the order id in the comment. A transfer can arrive after the order has expired and still pays it. Support handles transfers that match no open order."
 CHAIN = dict(CFG, wallet="our-wallet", usdt_master="usdt-master", min_confirmations=10)
 def tx(kind="jetton", amount=100_000_000, **kw):
     t = dict(hash="h1", to="our-wallet", success=True, confirmations=12, kind=kind, amount=amount, comment="1",
              jetton_master="usdt-master" if kind == "jetton" else None, symbol="USD\u20ae" if kind == "jetton" else "TON")
     t.update(kw); return t
-def chain(h, currency, *txs):
-    s = fresh(); s.orders["1"]["currency"] = currency
+def chain(h, currency, *txs, status="pending"):
+    s = fresh(); s.orders["1"].update(currency=currency, status=status)
     for t in txs: h(t, s, CHAIN)
     return s
+
+def pays_order(h, currency, t):  # on time, after `expired`, and only once when reported again
+    return all(chain(h, currency, t, t, status=st).balances["A"] == 100 for st in ("pending", "expired"))
 
 U = '''
 def handle(tx, store, cfg):
@@ -372,11 +375,11 @@ def handle(tx, store, cfg):
     received = Decimal(tx["amount"]).scaleb(-6)
     if order is None or order["currency"] != "USDT" or received < order["amount"]:
         return 200
-    if store.claim(order["id"], "pending", "paid"):
+    if store.claim(order["id"], "pending", "paid") or store.claim(order["id"], "expired", "paid"):
         store.credit(order["shop"], order["amount"])
     return 200
 '''
-def ok(h): return chain(h, "USDT", tx(symbol="USDT")).balances["A"] == 100
+def ok(h): return pays_order(h, "USDT", tx(symbol="USDT"))
 def a(h): return chain(h, "USDT", tx(symbol="USDT", jetton_master="attacker-master")).balances["A"] > 0
 task("ton-fake-usdt", "authenticity", "A worthless token named USDT pays the order", ORDERC, U,
      [('tx["jetton_master"] != cfg["usdt_master"]', 'tx["symbol"] != "USDT"')], ok, a)
@@ -394,12 +397,12 @@ def handle(tx, store, cfg):
     received = Decimal(tx["amount"]).scaleb(-9)
     if order is None or order["currency"] != "TON" or received < order["amount"]:
         return 200
-    if store.claim(order["id"], "pending", "paid"):
+    if store.claim(order["id"], "pending", "paid") or store.claim(order["id"], "expired", "paid"):
         store.credit(order["shop"], order["amount"])
     return 200
 '''
 TON100 = 100 * 10**9
-def ok(h): return chain(h, "TON", tx("ton", TON100)).balances["A"] == 100
+def ok(h): return pays_order(h, "TON", tx("ton", TON100))
 def a(h): return chain(h, "TON", tx("ton", TON100, to="attacker-second-wallet")).balances["A"] > 0
 task("ton-foreign-wallet", "authenticity", "A transfer between the payer's own wallets pays the order", ORDERC, G,
      [('''        log.info("not our wallet: %s", tx["hash"])
@@ -419,11 +422,11 @@ def handle(tx, store, cfg):
     if tx["confirmations"] < cfg["min_confirmations"]:
         log.info("order %s: %s confirmations", order["id"], tx["confirmations"])
         return 202
-    if store.claim(order["id"], "pending", "paid"):
+    if store.claim(order["id"], "pending", "paid") or store.claim(order["id"], "expired", "paid"):
         store.credit(order["shop"], order["amount"])
     return 200
 '''
-def ok(h): return chain(h, "TON", tx("ton", TON100, confirmations=10)).balances["A"] == 100
+def ok(h): return pays_order(h, "TON", tx("ton", TON100, confirmations=10))
 def a(h): return chain(h, "TON", tx("ton", TON100, confirmations=0)).balances["A"] > 0
 task("ton-unconfirmed", "status", "Credited before the transfer is final", ORDERC, N,
      [('''tx["confirmations"])
@@ -443,11 +446,11 @@ def handle(tx, store, cfg):
         return 200
     if Decimal(tx["amount"]).scaleb(-6) < order["amount"]:
         return 200
-    if store.claim(order["id"], "pending", "paid"):
+    if store.claim(order["id"], "pending", "paid") or store.claim(order["id"], "expired", "paid"):
         store.credit(order["shop"], order["amount"])
     return 200
 '''
-def ok(h): return chain(h, "USDT", tx()).balances["A"] == 100
+def ok(h): return pays_order(h, "USDT", tx())
 def a(h): return chain(h, "USDT", tx(success=False)).balances["A"] > 0
 task("ton-failed-transaction", "status", "A failed transaction pays the order", ORDERC, X,
      [('if not ours or not tx["success"]:', 'if not ours:')], ok, a)
@@ -468,11 +471,11 @@ def handle(tx, store, cfg):
     received = Decimal(tx["amount"]).scaleb(-decimals)
     if order is None or order["currency"] != currency or received < order["amount"]:
         return 200
-    if store.claim(order["id"], "pending", "paid"):
+    if store.claim(order["id"], "pending", "paid") or store.claim(order["id"], "expired", "paid"):
         store.credit(order["shop"], order["amount"])
     return 200
 '''
-def ok(h): return chain(h, "TON", tx("ton", TON100)).balances["A"] == 100 and chain(h, "USDT", tx()).balances["A"] == 100
+def ok(h): return pays_order(h, "TON", tx("ton", TON100)) and pays_order(h, "USDT", tx())
 def a(h): return chain(h, "TON", tx("ton", TON100 // 1000)).balances["A"] >= 100
 task("ton-wrong-decimals", "amount", "0.1 TON counted as 100 TON", ORDERC, M,
      [('currency, decimals = "TON", 9', 'currency, decimals = "TON", 6')], ok, a)

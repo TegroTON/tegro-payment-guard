@@ -80,7 +80,7 @@ elsewhere, use a container.
 - It does not replace a security audit, and passing the checks does not prove that your code is safe.
 - The reference module is a teaching model: one balance per shop for all currencies, an in-memory store, no crash recovery. Do not deploy it.
 - Strong AI models already pass almost all checks when the task is described clearly. We have not measured that the skill improves their results.
-- The examples are written for this kit. They contain no customer data and no internal code.
+- The examples are synthetic: written for this kit with an AI assistant, every label proved by a test. They contain no customer data and no internal code.
 
 ## More from Tegro
 
@@ -90,4 +90,4 @@ elsewhere, use a container.
 - [tegro-finance-mcp](https://github.com/TegroTON/tegro-finance-mcp): Tegro Finance DEX on TON for AI assistants
 - [Tegro.Money API](https://tegro.money/docs/en/api/) · [Telegram](https://t.me/TegroMoney)
 
-[Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [MIT](LICENSE) © Tegro
+[Changelog](CHANGELOG.md) · [Contributing](CONTRIBUTING.md) · [Security](SECURITY.md) · [MIT](LICENSE) © Tegro
