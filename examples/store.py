@@ -70,3 +70,10 @@ class Store:
         oid = str(1000 + len(self.orders))
         self.orders[oid] = dict(id=oid, shop=shop, amount=amount, currency=currency, status="pending")
         return oid
+
+    # transactions already handled; True only the first time (unique index on the hash)
+    def add_event(self, tx_hash):
+        if tx_hash in self.events:
+            return False
+        self.events.add(tx_hash)
+        return True

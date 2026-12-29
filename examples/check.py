@@ -18,11 +18,15 @@ for t in tasks.TASKS:
     print("ok  " if good else "FAIL", t["name"], "" if good else r)
 print(len(tasks.TASKS), "pairs,", bad, "failed")
 if bad: sys.exit(1)
-rows = []
-for t in tasks.TASKS:
-    for label in ("vulnerable", "safe"):
-        rows.append(dict(pair=t["name"], category=t["category"], context=t["context"], code=t[label],
-                         label=label, issue=t["title"] if label == "vulnerable" else ""))
-random.Random(7).shuffle(rows)
+def make_rows(pairs):
+    rows = [dict(pair=t["name"], category=t["category"], context=t["context"], code=t[label],
+                 label=label, issue=t["title"] if label == "vulnerable" else "")
+            for t in pairs for label in ("vulnerable", "safe")]
+    random.Random(7).shuffle(rows)
+    return rows
+first = {}  # code -> id of the first row with exactly this code
 with open("data/test.jsonl", "w") as f:
-    for i, r in enumerate(rows): f.write(json.dumps(dict(id=f"tpb-{i:03d}", **r), ensure_ascii=False) + "\n")
+    for i, r in enumerate(make_rows(tasks.TASKS[:tasks.OLD_PAIRS]) + make_rows(tasks.TASKS[tasks.OLD_PAIRS:])):
+        rid = f"tpb-{i:03d}"
+        same = first.setdefault(r["code"], rid)
+        f.write(json.dumps(dict(id=rid, **r, same_code_as="" if same == rid else same), ensure_ascii=False) + "\n")

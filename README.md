@@ -63,12 +63,12 @@ In Claude Code they can run as separate agents; elsewhere the skill goes through
 | [`skills/`](skills/tegro-payment-guard/SKILL.md) | The questions to ask of any code that moves money |
 | [`agents/`](agents) | The three roles as separate Claude Code agents |
 | [`shield/`](shield) | [Task](shield/spec.md), [45 checks](shield/judge.py) and a [reference module](shield/reference.py) that passes them |
-| [`examples/`](examples) | 21 pairs of safe and unsafe handlers, also a [dataset on Hugging Face](https://huggingface.co/datasets/Tegro/payment-guard) |
+| [`examples/`](examples) | 27 pairs of safe and unsafe handlers, six of them about TON and USDT, also a [dataset on Hugging Face](https://huggingface.co/datasets/Tegro/payment-guard) |
 
 Verify it yourself, no dependencies:
 
 ```bash
-cd examples && python3 check.py                    # proves all 21 pairs
+cd examples && python3 check.py                    # proves all 27 pairs
 cd ../shield && python3 judge.py < reference.py    # 0 failed checks
 ```
 

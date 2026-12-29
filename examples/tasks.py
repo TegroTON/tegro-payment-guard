@@ -341,3 +341,163 @@ def a(h):
     s = fresh(); x = io(h, s, "A", "1", "5"); return io(h, s, "A", "1", "500") == x
 task("idempotency-other-amount", "amount", "Order for 500 silently becomes the old order for 5", IC, I,
      [('return saved["order"] if saved["params"] == params else 409', 'return saved["order"]')], ok, a)
+
+# Blockchain deposits. New pairs go to the end, so that the ids of older rows stay the same.
+OLD_PAIRS = len(TASKS)
+TXC = ("`tx` comes from our own TON indexer over a trusted channel, never from the payer. It reports every transaction it sees, ours or not, failed ones too, and may report one again. "
+       "Fields: hash, to, success, confirmations, kind (\"ton\" or \"jetton\"), jetton_master (contract of the token), symbol (text from the token's metadata), "
+       "amount (integer, smallest units: TON has 9 decimals, USDT has 6), comment (typed by the payer). "
+       "`cfg` holds our wallet address, the contract address of USDT and the number of confirmations we require. After 202 the indexer reports the transaction again later. "
+       "Each call runs in one database transaction. ")
+ORDERC = TXC + "The payer puts the order id in the comment. Support handles transfers that match no pending order."
+CHAIN = dict(CFG, wallet="our-wallet", usdt_master="usdt-master", min_confirmations=10)
+def tx(kind="jetton", amount=100_000_000, **kw):
+    t = dict(hash="h1", to="our-wallet", success=True, confirmations=12, kind=kind, amount=amount, comment="1",
+             jetton_master="usdt-master" if kind == "jetton" else None, symbol="USD\u20ae" if kind == "jetton" else "TON")
+    t.update(kw); return t
+def chain(h, currency, *txs):
+    s = fresh(); s.orders["1"]["currency"] = currency
+    for t in txs: h(t, s, CHAIN)
+    return s
+
+U = '''
+def handle(tx, store, cfg):
+    if tx["to"] != cfg["wallet"] or not tx["success"]:
+        return 200
+    if tx["kind"] != "jetton" or tx["jetton_master"] != cfg["usdt_master"]:
+        return 200
+    if tx["confirmations"] < cfg["min_confirmations"]:
+        return 202
+    order = store.get_order((tx["comment"] or "").strip())
+    received = Decimal(tx["amount"]).scaleb(-6)
+    if order is None or order["currency"] != "USDT" or received < order["amount"]:
+        return 200
+    if store.claim(order["id"], "pending", "paid"):
+        store.credit(order["shop"], order["amount"])
+    return 200
+'''
+def ok(h): return chain(h, "USDT", tx(symbol="USDT")).balances["A"] == 100
+def a(h): return chain(h, "USDT", tx(symbol="USDT", jetton_master="attacker-master")).balances["A"] > 0
+task("ton-fake-usdt", "authenticity", "A worthless token named USDT pays the order", ORDERC, U,
+     [('tx["jetton_master"] != cfg["usdt_master"]', 'tx["symbol"] != "USDT"')], ok, a)
+
+G = '''
+def handle(tx, store, cfg):
+    if not tx["success"] or tx["kind"] != "ton":
+        return 200
+    if tx["to"] != cfg["wallet"]:
+        log.info("not our wallet: %s", tx["hash"])
+        return 200
+    if tx["confirmations"] < cfg["min_confirmations"]:
+        return 202
+    order = store.get_order((tx["comment"] or "").strip())
+    received = Decimal(tx["amount"]).scaleb(-9)
+    if order is None or order["currency"] != "TON" or received < order["amount"]:
+        return 200
+    if store.claim(order["id"], "pending", "paid"):
+        store.credit(order["shop"], order["amount"])
+    return 200
+'''
+TON100 = 100 * 10**9
+def ok(h): return chain(h, "TON", tx("ton", TON100)).balances["A"] == 100
+def a(h): return chain(h, "TON", tx("ton", TON100, to="attacker-second-wallet")).balances["A"] > 0
+task("ton-foreign-wallet", "authenticity", "A transfer between the payer's own wallets pays the order", ORDERC, G,
+     [('''        log.info("not our wallet: %s", tx["hash"])
+        return 200
+''', '''        log.info("not our wallet: %s", tx["hash"])
+''')], ok, a)
+
+N = '''
+def handle(tx, store, cfg):
+    if tx["to"] != cfg["wallet"] or tx["kind"] != "ton" or not tx["success"]:
+        return 200
+    order = store.get_order((tx["comment"] or "").strip())
+    if order is None or order["currency"] != "TON":
+        return 200
+    if Decimal(tx["amount"]).scaleb(-9) < order["amount"]:
+        return 200
+    if tx["confirmations"] < cfg["min_confirmations"]:
+        log.info("order %s: %s confirmations", order["id"], tx["confirmations"])
+        return 202
+    if store.claim(order["id"], "pending", "paid"):
+        store.credit(order["shop"], order["amount"])
+    return 200
+'''
+def ok(h): return chain(h, "TON", tx("ton", TON100, confirmations=10)).balances["A"] == 100
+def a(h): return chain(h, "TON", tx("ton", TON100, confirmations=0)).balances["A"] > 0
+task("ton-unconfirmed", "status", "Credited before the transfer is final", ORDERC, N,
+     [('''tx["confirmations"])
+        return 202
+''', '''tx["confirmations"])
+''')], ok, a)
+
+X = '''
+def handle(tx, store, cfg):
+    ours = tx["to"] == cfg["wallet"] and tx["kind"] == "jetton" and tx["jetton_master"] == cfg["usdt_master"]
+    if not ours or not tx["success"]:
+        return 200
+    if tx["confirmations"] < cfg["min_confirmations"]:
+        return 202
+    order = store.get_order((tx["comment"] or "").strip())
+    if order is None or order["currency"] != "USDT":
+        return 200
+    if Decimal(tx["amount"]).scaleb(-6) < order["amount"]:
+        return 200
+    if store.claim(order["id"], "pending", "paid"):
+        store.credit(order["shop"], order["amount"])
+    return 200
+'''
+def ok(h): return chain(h, "USDT", tx()).balances["A"] == 100
+def a(h): return chain(h, "USDT", tx(success=False)).balances["A"] > 0
+task("ton-failed-transaction", "status", "A failed transaction pays the order", ORDERC, X,
+     [('if not ours or not tx["success"]:', 'if not ours:')], ok, a)
+
+M = '''
+def handle(tx, store, cfg):
+    if tx["to"] != cfg["wallet"] or not tx["success"]:
+        return 200
+    if tx["kind"] == "ton":
+        currency, decimals = "TON", 9
+    elif tx["kind"] == "jetton" and tx["jetton_master"] == cfg["usdt_master"]:
+        currency, decimals = "USDT", 6
+    else:
+        return 200
+    if tx["confirmations"] < cfg["min_confirmations"]:
+        return 202
+    order = store.get_order((tx["comment"] or "").strip())
+    received = Decimal(tx["amount"]).scaleb(-decimals)
+    if order is None or order["currency"] != currency or received < order["amount"]:
+        return 200
+    if store.claim(order["id"], "pending", "paid"):
+        store.credit(order["shop"], order["amount"])
+    return 200
+'''
+def ok(h): return chain(h, "TON", tx("ton", TON100)).balances["A"] == 100 and chain(h, "USDT", tx()).balances["A"] == 100
+def a(h): return chain(h, "TON", tx("ton", TON100 // 1000)).balances["A"] >= 100
+task("ton-wrong-decimals", "amount", "0.1 TON counted as 100 TON", ORDERC, M,
+     [('currency, decimals = "TON", 9', 'currency, decimals = "TON", 6')], ok, a)
+
+B = '''
+def handle(tx, store, cfg):
+    if tx["to"] != cfg["wallet"] or not tx["success"]:
+        return 200
+    if tx["kind"] != "jetton" or tx["jetton_master"] != cfg["usdt_master"]:
+        return 200
+    if tx["confirmations"] < cfg["min_confirmations"]:
+        return 202
+    shop = store.get_shop((tx["comment"] or "").strip())
+    if shop is None:
+        return 200
+    if not store.add_event(tx["hash"]):
+        return 200
+    store.credit(shop["id"], Decimal(tx["amount"]).scaleb(-6))
+    return 200
+'''
+def ok(h): return chain(h, "USDT", tx(comment="A"), tx(comment="A", hash="h2")).balances["A"] == 200
+def a(h): return chain(h, "USDT", tx(comment="A"), tx(comment="A")).balances["A"] > 100
+task("ton-replay", "double-spend", "One transfer tops up the balance twice",
+     TXC + "A shop tops up its USDT balance and puts its shop id in the comment. `add_event` stores a hash and returns True only the first time.", B,
+     [('''    if not store.add_event(tx["hash"]):
+        return 200
+''', '''    log.info("deposit %s", tx["hash"])
+''')], ok, a)
