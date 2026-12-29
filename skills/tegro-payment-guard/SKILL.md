@@ -1,0 +1,46 @@
+---
+name: tegro-payment-guard
+description: Review or write code that accepts payments - webhooks, crypto deposits (TON, USDT), balances, withdrawals, refunds, order APIs. Use before merging or releasing anything that changes a balance or an order status.
+license: MIT
+---
+# Tegro Payment Guard
+
+Payment code rarely fails on syntax. It fails when a correct-looking request arrives twice, late, from the wrong party or for the wrong amount.
+Go through every handler that can change a balance or an order status and answer the questions below with a line of code, not with an assumption.
+
+## 1. Who is speaking
+- Is the signature checked before anything else, in constant time, and is an absent or empty signature refused?
+- Is an **empty secret** refused? A new account without a key must not be signable by anyone.
+- Does the signature cover every field you use, with a separator between fields? ("7"+"150" equals "71"+"50".)
+- Does the order belong to the shop that signed or logged in?
+- Does the "thank you" page only read the status? It must never set it.
+
+## 2. How much, and of what
+- Compare received amount **and** currency with your own order, never with the request.
+- Money is Decimal or integer units. Refuse zero, negative, NaN, Infinity and fractions of a cent.
+- Is the fee inside the same balance check as the amount?
+- Compare statuses with `==`. "unsuccessful" contains "success".
+- Does a test-mode event stop before it touches a real order?
+
+## 3. Twice, late, at the same moment
+- Change status with one conditional write (`UPDATE ... WHERE id = ? AND status = 'pending'`) and credit only if a row changed. Read-then-write is a race.
+- Take money with `UPDATE ... WHERE balance >= ?`.
+- Late events: `expired` must not undo `paid`; a real payment after `expired` must not be lost.
+- Idempotency key = shop + key + parameters. Same key with other parameters is an error, not the old order.
+- Sum of all refunds <= order amount. If a later step refuses, undo the earlier one.
+
+## 4. Blockchain
+- Token identity is the **contract (jetton master) address**. Name and symbol are free text anyone can set.
+- Check destination wallet, transaction success and asset kind before reading the amount.
+- Use the decimals of that asset (TON 9, USDT on TON 6).
+- Too few confirmations means "come back later". Do not mark the transaction as processed yet.
+- Store the transaction hash under a unique key and credit in the same database transaction.
+- The comment is typed by the payer: trim it, expect it to be empty or wrong, keep unmatched deposits for manual review.
+
+## 5. Prove it
+For each handler write a test for the honest flow and one test per question above: wrong signature, half the amount, same event twice,
+two events at once, late event, fake token. Fix, run again, repeat until nothing fails. Report what was tested and what was not.
+
+## Report format
+`severity | file:line | what an outsider can do | smallest fix`. No finding without a concrete scenario. Say so when the code is fine.
+Never print secrets, never send real payments, never run tests against a live system without the owner's permission.
