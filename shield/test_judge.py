@@ -24,4 +24,6 @@ for name, cond, check in [
     ("crypto_deposit", 'a[0]["jetton_master"] == "EVIL"', "chain_fake"), ("crypto_deposit", 'not a[0]["success"]', "chain_failed")]:
     for then in (crash, "return 500"):
         assert check in failed(wrap(name, cond, then)), (name, check, then)
-print("judge ok:", total, "checks, a crash never passes")
+wrong_to = REF + '\n_send = send_payout\ndef send_payout(to, a): _send("SOMEBODY", a)\n'
+assert {"withdraw_ok", "refund_ok"} <= failed(wrong_to)
+print("judge ok:", total, "checks, a crash or a wrong recipient never passes")

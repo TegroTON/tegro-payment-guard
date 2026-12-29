@@ -18,15 +18,18 @@ for t in tasks.TASKS:
     print("ok  " if good else "FAIL", t["name"], "" if good else r)
 print(len(tasks.TASKS), "pairs,", bad, "failed")
 if bad: sys.exit(1)
-def make_rows(pairs):
-    rows = [dict(pair=t["name"], category=t["category"], context=t["context"], code=t[label],
-                 label=label, issue=t["title"] if label == "vulnerable" else "")
-            for t in pairs for label in ("vulnerable", "safe")]
-    random.Random(7).shuffle(rows)
-    return rows
+# Published ids never change: known rows keep their place, new pairs go to the end.
+PATH = "data/test.jsonl"
+known = [(r["pair"], r["label"]) for r in map(json.loads, open(PATH))]
+by_name = {t["name"]: t for t in tasks.TASKS}
+new = [(n, label) for n in by_name for label in ("vulnerable", "safe") if (n, label) not in known]
+random.Random(7).shuffle(new)
 first = {}  # code -> id of the first row with exactly this code
-with open("data/test.jsonl", "w") as f:
-    for i, r in enumerate(make_rows(tasks.TASKS[:tasks.OLD_PAIRS]) + make_rows(tasks.TASKS[tasks.OLD_PAIRS:])):
-        rid = f"tpb-{i:03d}"
-        same = first.setdefault(r["code"], rid)
-        f.write(json.dumps(dict(id=rid, **r, same_code_as="" if same == rid else same), ensure_ascii=False) + "\n")
+lines = []
+for i, (name, label) in enumerate(known + new):
+    t, rid = by_name[name], f"tpb-{i:03d}"
+    same = first.setdefault(t[label], rid)
+    lines.append(json.dumps(dict(id=rid, pair=name, category=t["category"], context=t["context"], code=t[label], label=label,
+                                 issue=t["title"] if label == "vulnerable" else "", same_code_as="" if same == rid else same), ensure_ascii=False) + "\n")
+with open(PATH, "w") as f:
+    f.writelines(lines)

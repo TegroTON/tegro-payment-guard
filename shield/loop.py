@@ -8,6 +8,7 @@ def judge(code):
     return json.loads(m.group(1)) if m else dict(failed=[["module", "function", "No result: " + r.stderr[-300:]]], security=0, function=0)
 if __name__ == "__main__":
     name, run, cmd = sys.argv[1], sys.argv[2], sys.argv[3:]
+    os.chdir(os.path.dirname(os.path.abspath(__file__))); os.makedirs("runs", exist_ok=True)  # before the model is asked
     skill = open("../skills/tegro-payment-guard/SKILL.md").read() + "\n\n" if run.startswith("skill") else ""  # run "skill1": the model gets the Tegro skill first
     base = skill + open("spec.md").read() + "\nThe store:\n```python\n" + inspect.getsource(store.Store).replace("  # test hook: runs once, right after the next read", "") + "```\n\nDo not use tools or files. Answer with ONLY one ```python block with the complete module.\n"
     path = f"runs/{name}.{run}.json"; hist = json.load(open(path)) if os.path.exists(path) else []

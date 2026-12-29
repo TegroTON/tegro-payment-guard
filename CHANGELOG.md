@@ -2,6 +2,11 @@
 
 The examples here and the [dataset on Hugging Face](https://huggingface.co/datasets/Tegro/payment-guard) change together.
 
+## 0.1.5 - 2026-12-29
+- Checks: withdrawals and refunds must reach the right recipient with the right amounts. Before, only the total was compared.
+- Examples: published ids stay the same when pairs are added. Late TON and USDT payments are also checked for the order status. The data did not change.
+- `shield/loop.py` runs from any folder and creates `runs/` before it asks the model.
+
 ## 0.1.4 - 2026-12-29
 - Checks: a crash or an undocumented answer now always fails. Before, a handler that crashed instead of refusing passed some security checks. `shield/test_judge.py` tests the checks themselves.
 - Task: says how to refuse, and that a refused request changes nothing.

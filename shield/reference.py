@@ -48,7 +48,7 @@ def crypto_deposit(t, store, cfg):
     else: return 200
     if t["confirmations"] < cfg["min_confirmations"]: return 202
     o = store.get_order((t["comment"] or "").strip()); a = Decimal(t["amount"]).scaleb(-unit)
-    if o is None or o["currency"] != cur or a < o["amount"]: return 200
+    if o is None or o["currency"] != cur or a < o["amount"]: return 200  # real money without an order: your code must save it for manual review here
     if not store.add_event(t["hash"]): return 200
     if any(store.claim(o["id"], s, "paid") for s in ("pending", "expired")): store.credit(o["shop"], Decimal(int(a * 100)) / 100)
     return 200

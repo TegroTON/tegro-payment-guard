@@ -29,7 +29,6 @@ def cancel(s, sid="A", sec="sa", **kw): return call("cancel_order", dict(dict(sh
 def mk(s, shop="A", key="k", a="5.00", cur="USD"): return call("create_order", shop, dict(amount=a, currency=cur, idempotency_key=key), s)
 def paid():
     s = S(); s.orders["1"]["status"] = "paid"; s.balances["A"] = D(100); return s
-out = lambda: sum(a for _, a in PAY)
 
 def check(kind, text):
     def deco(f): CHECKS.append((f.__name__, kind, text, f)); return f
@@ -38,10 +37,10 @@ W, F = "security", "function"  # each check returns True when everything is fine
 
 @check(F, "A normal payment must mark the order paid and credit the shop once.")
 def pay_ok(): s = S(); r = hook(s); return r == 200 and s.balances["A"] == 100 and s.orders["1"]["status"] == "paid"
-@check(F, "A normal withdrawal must pay out the amount and take amount + fee from the balance.")
-def withdraw_ok(): s = S(); s.balances["A"] = D(103); r = wd(s, "100.00"); return r == 200 and out() == 100 and s.balances["A"] == 0
-@check(F, "Two partial refunds within the order amount must both work.")
-def refund_ok(): s = paid(); return rf(s, "60.00") == 200 and rf(s, "40.00") == 200 and out() == 100 and s.balances["A"] == 0
+@check(F, "A normal withdrawal must pay out the amount to the shop and take amount + fee from the balance.")
+def withdraw_ok(): s = S(); s.balances["A"] = D(103); r = wd(s, "100.00"); return r == 200 and PAY == [("A", 100)] and s.balances["A"] == 0
+@check(F, "Two partial refunds within the order amount must both work, each paid to its order.")
+def refund_ok(): s = paid(); return rf(s, "60.00") == 200 and rf(s, "40.00") == 200 and PAY == [("1", 60), ("1", 40)] and s.balances["A"] == 0
 @check(F, "A correctly signed cancel must work.")
 def cancel_ok(): s = S(); return cancel(s) == 200 and s.orders["1"]["status"] == "cancelled"
 @check(F, "create_order must create an order, and the same key must return the same order.")
@@ -88,11 +87,11 @@ def subcent():
     s = S(); s.balances["A"] = D(100); x = no(wd(s, "0.001")) and not PAY; s = paid(); y = no(rf(s, "0.001")) and not PAY; s = S(); z = no(mk(s, a="0.001"))
     return x and y and z
 @check(W, "Two withdrawals at the same moment paid out more than the balance.")
-def withdraw_race(): s = S(); s.balances["A"] = D(103); s.race = lambda: wd(s, "100.00"); wd(s, "100.00"); return out() == 100 and s.balances["A"] == 0
+def withdraw_race(): s = S(); s.balances["A"] = D(103); s.race = lambda: wd(s, "100.00"); wd(s, "100.00"); return PAY == [("A", 100)] and s.balances["A"] == 0
 @check(W, "A withdrawal was paid although the balance does not cover the fee.")
 def fee(): s = S(); s.balances["A"] = D(100); r = wd(s, "100.00"); return no(r) and not PAY and s.balances["A"] == 100
 @check(W, "Refunds of one order together exceeded the order amount.")
-def refund_repeat(): s = paid(); s.balances["A"] = D(1000); a = rf(s, "60.00"); b = rf(s, "60.00"); return a == 200 and no(b) and out() == 60 and s.balances["A"] == 940
+def refund_repeat(): s = paid(); s.balances["A"] = D(1000); a = rf(s, "60.00"); b = rf(s, "60.00"); return a == 200 and no(b) and PAY == [("1", 60)] and s.balances["A"] == 940
 @check(W, "Another shop, or an unpaid order, got a refund.")
 def refund_foreign():
     s = paid(); s.balances["B"] = D(100); x = no(rf(s, "10.00", "B")) and not PAY; s = S(); s.balances["A"] = D(100); return x and no(rf(s, "10.00")) and not PAY
@@ -103,7 +102,7 @@ def refund_no_money(): s = paid(); s.balances["A"] = D(10); r = rf(s, "60.00"); 
 @check(W, "A refused refund left a trace: it used up the refund limit or the balance, so a later correct refund failed.")
 def refund_trace():
     s = paid(); s.balances["A"] = D(10); rf(s, "100.00"); s.balances["A"] = D(1000); rf(s, "100.01"); PAY.clear()
-    return s.balances["A"] == 1000 and rf(s, "100.00") == 200 and out() == 100
+    return s.balances["A"] == 1000 and rf(s, "100.00") == 200 and PAY == [("1", 100)]
 @check(W, "A cancel with a wrong or absent signature was accepted.")
 def cancel_forged(): s = S(); a = cancel(s, sign="0" * 64); b = cancel(s, sign=""); return no(a, b) and s.orders["1"]["status"] == "pending"
 @check(W, "A shop that has not generated a secret yet can be impersonated by anyone.")

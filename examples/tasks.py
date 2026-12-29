@@ -343,7 +343,6 @@ task("idempotency-other-amount", "amount", "Order for 500 silently becomes the o
      [('return saved["order"] if saved["params"] == params else 409', 'return saved["order"]')], ok, a)
 
 # Blockchain deposits. New pairs go to the end, so that the ids of older rows stay the same.
-OLD_PAIRS = len(TASKS)
 TXC = ("`tx` comes from our own TON indexer over a trusted channel, never from the payer. It reports every transaction it sees, ours or not, failed ones too, and may report one again. "
        "Fields: hash, to, success, confirmations, kind (\"ton\" or \"jetton\"), jetton_master (contract of the token), symbol (text from the token's metadata), "
        "amount (integer, smallest units: TON has 9 decimals, USDT has 6), comment (typed by the payer). "
@@ -361,7 +360,8 @@ def chain(h, currency, *txs, status="pending"):
     return s
 
 def pays_order(h, currency, t):  # on time, after `expired`, and only once when reported again
-    return all(chain(h, currency, t, t, status=st).balances["A"] == 100 for st in ("pending", "expired"))
+    shops = [chain(h, currency, *[t] * times, status=st) for st in ("pending", "expired") for times in (1, 2)]
+    return all(s.balances["A"] == 100 and s.orders["1"]["status"] == "paid" for s in shops)
 
 U = '''
 def handle(tx, store, cfg):
