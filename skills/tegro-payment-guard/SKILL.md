@@ -27,6 +27,7 @@ Go through every handler that can change a balance or an order status and answer
 - Take money with `UPDATE ... WHERE balance >= ?`.
 - Late events: `expired` must not undo `paid`; a real payment after `expired` must not be lost.
 - Idempotency key = shop + key + parameters. Same key with other parameters is an error, not the old order.
+- A payout timed out after it was sent: which saved id tells you the result, and what stops a second debit or a second payout? Save the operation with a permanent id and reserve the money before sending. Ask the provider by that id and finish only on a confirmed result. "Unknown" is not "failed": keep the reserve, send nothing new.
 - Sum of all refunds <= order amount. If a later step refuses, undo the earlier one.
 
 ## 4. Blockchain
