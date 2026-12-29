@@ -20,3 +20,7 @@ jobs:
         run: cd shield && python test_judge.py
       - name: The README example works as shown
         run: python examples/demo/run.py
+      - name: A payout with a lost answer is paid once
+        run: python examples/payout/run.py
+      - name: The labels of the pilot tasks are proved
+        run: cd experiments/skill-effect && python prove.py

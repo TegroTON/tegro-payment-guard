@@ -2,6 +2,11 @@
 
 The examples here and the [dataset on Hugging Face](https://huggingface.co/datasets/Tegro/payment-guard) change together.
 
+## 0.2.0 - 2026-12-29
+- Skill: a question about payouts whose answer got lost.
+- Examples: `examples/payout`, a runnable payout with SQLite, a lost answer and reconciliation. The dataset did not change.
+- Pilot: 24 reviews with and without the skill. No measurable benefit on 12 short tasks; all answers are published.
+
 ## 0.1.5 - 2026-12-29
 - Checks: withdrawals and refunds must reach the right recipient with the right amounts. Before, only the total was compared.
 - Examples: published ids stay the same when pairs are added. Late TON and USDT payments are also checked for the order status. The data did not change.

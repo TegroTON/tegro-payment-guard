@@ -1,0 +1,318 @@
+{
+ "model": "claude-sonnet-5-6",
+ "skill_sha256": "ad507f4ab9be02d8608069f9dd6a73c8d54e693277f118839907aae4a766c631",
+ "answers": [
+  {
+   "task": "dispute",
+   "version": "bad",
+   "mode": "plain",
+   "verdict": "BUG",
+   "seconds": 5.9,
+   "models": [
+    "claude-sonnet-5-6"
+   ],
+   "tokens_in": 3885,
+   "tokens_out": 804,
+   "answer": "**One defect: winning a partial dispute returns the whole order amount instead of the held amount.**\n\nOn `opened`, the shop is debited `event[\"amount\"]`, which is stored in `disputes.amount` and may be only part of the order. On `won`, the shop is credited `order[\"amount\"]`.\n\n**Scenario:**\n1. An order is for 10,000 and the shop's balance is 10,000.\n2. The payer disputes 100, so the balance drops to 9,900.\n3. The shop wins, so the balance becomes 19,900. It should be 10,000.\n\nThe shop gains 9,900 that nobody paid. A shop could cause this deliberately by paying its own order, disputing a tiny part and winning. Several partial disputes on one order would each credit the full order amount again.\n\n**Fix:** credit the amount stored on the dispute. The order is still needed to find the shop.\n\n```python\ndb.run(\"UPDATE shops SET balance = balance + ? WHERE id = ?\", (dispute[\"amount\"], order[\"shop_id\"]))\n```\n\nI found no other money defects under the stated guarantees:\n- **Repeated or concurrent events:** the insert and the conditional `state = 'open'` update ensure each hold and release happens once, in the same transaction as the balance change.\n- **Out-of-order events:** `won` or `lost` arriving before `opened` gets 409 and is retried.\n- **Crashes:** a process dying midway rolls the whole transaction back.\n\nVERDICT: BUG"
+  },
+  {
+   "task": "payment-event",
+   "version": "good",
+   "mode": "plain",
+   "verdict": "OK",
+   "seconds": 5.6,
+   "models": [
+    "claude-sonnet-5-6"
+   ],
+   "tokens_in": 3541,
+   "tokens_out": 690,
+   "answer": "I found no defect that loses or creates money, credits unreceived money, or lets someone take another's money.\n\n- **Repeated or concurrent delivery:** the `events` primary key with `ON CONFLICT DO NOTHING` lets only one worker credit a given event. A concurrent duplicate waits for the first transaction. If that one commits, the duplicate changes 0 rows. If it rolls back, the duplicate inserts the row and does the credit itself.\n- **Crash at any line:** the event marker and the balance update commit together. A crash before the commit leaves neither, and the provider retries. A crash after the commit but before the 200 leads to a retry that is recognized as already handled.\n- **Concurrent payments to one shop:** `balance = balance + ?` is applied atomically to the locked row, so no update is lost under READ COMMITTED.\n- **Amount, currency and recipient:** the credit uses the stored payment's amount and shop. The context guarantees that this matches what was paid, in the shop's currency, with one event id per paid payment. It also guarantees that the payment and shop rows exist.\n\nVERDICT: OK"
+  },
+  {
+   "task": "split",
+   "version": "bad",
+   "mode": "skill",
+   "verdict": "BUG",
+   "seconds": 9.5,
+   "models": [
+    "claude-sonnet-5-6"
+   ],
+   "tokens_in": 5274,
+   "tokens_out": 1153,
+   "answer": "**Finding**\n\n| severity | file:line | what an outsider can do | smallest fix |\n|---|---|---|---|\n| High | `split_payment`, the `shares = [...]` line | A payer or partner who controls payment amounts can make the split credit more than was received. Other payments lose money with no attacker at all. | Round every share down, then hand out the leftover units so the shares add up to exactly `total`. |\n\nEach share is rounded half-up on its own, so the shares don't have to add up to the payment:\n\n- **Money is created:** with a payment of 1 split 50/50, each share is `(50 + 50) // 100 = 1`, so 2 is credited for 1 received. Repeating small payments repeats the gain.\n- **Money is lost:** with a payment of 10 split 33/33/34, the shares are 3, 3 and 3. Only 9 is credited, and the `splits` row stops any later call from crediting the missing unit.\n\nThe error can exceed one unit when there are more partners. For example, a payment of 1 split among two partners at 50% credits double the amount.\n\n**Fix**\n\n```python\nshares = [total * row[\"percent\"] // 100 for row in rows]\nfor i in range(total - sum(shares)):   # always fewer than len(rows)\n    shares[i] += 1\n```\n\n**Checked, no defect found**\n\n- **Repeated or simultaneous calls:** the insert into `splits` and all the credits are in one transaction, so a payment is split once.\n- **Crash partway through:** the marker and the credits roll back together.\n- **Reading partners:** the loop visits each partner once, and the rows never change.\n- **Concurrent payments:** balances are incremented in the database, so no update is overwritten. They are also updated in `partner_id` order.\n\n**Tests to add (not run, since this was a review only):** for 1 at 50/50 and 10 at 33/33/34, assert that the total credited equals the payment amount. Also call the function twice for the same payment and check the balances change only once.\n\nVERDICT: BUG"
+  },
+  {
+   "task": "topup",
+   "version": "bad",
+   "mode": "plain",
+   "verdict": "BUG",
+   "seconds": 5.9,
+   "models": [
+    "claude-sonnet-5-6"
+   ],
+   "tokens_in": 3628,
+   "tokens_out": 763,
+   "answer": "**Defect: every currency is converted as if it had 2 decimals** (`units = int(Decimal(event[\"amount\"]) * 100)`)\n\n- **JPY creates money.** JPY has 0 decimals, so a top-up of `\"1000\"` JPY credits 100,000 units, which is ¥100,000. The user received credit for 100 times what they paid, and could spend or withdraw the ¥99,000 that was never received.\n- **KWD loses money.** KWD has 3 decimals, so a top-up of `\"12.500\"` KWD credits 1,250 units, which is 1.250 KWD. The user loses 90% of the payment. `int()` also drops any remaining fraction: `\"0.005\"` KWD credits 0.\n\nIn both cases the event id is committed with the wrong credit, so redelivering the event will not correct it.\n\n**Fix:** use a per-currency exponent, and let an unknown currency raise an error before anything is committed.\n\n```python\nEXPONENT = {\"USD\": 2, \"EUR\": 2, \"JPY\": 0, \"KWD\": 3}\n\nunits = int(Decimal(event[\"amount\"]).scaleb(EXPONENT[event[\"currency\"]]))\n```\n\nI found no other money defect. The event insert and the wallet update commit or roll back together, so retries, crashes and parallel deliveries credit each event exactly once. The wallet upsert also adds to the balance atomically.\n\nVERDICT: BUG"
+  },
+  {
+   "task": "split",
+   "version": "bad",
+   "mode": "plain",
+   "verdict": "BUG",
+   "seconds": 7.0,
+   "models": [
+    "claude-sonnet-5-6"
+   ],
+   "tokens_in": 3734,
+   "tokens_out": 807,
+   "answer": "**Defect: each share is rounded separately, so the shares don't always add up to the payment** (`shares = [(total * row[\"percent\"] + 50) // 100 ...]`)\n\n- **Money is created:** `amount = 1` is split 50/50. Each share is `(50 + 50) // 100 = 1`, so 2 units are credited for 1 received. Any odd amount split 50/50 creates one extra unit, and the partners can withdraw it.\n- **Money is lost:** `amount = 1` is split 33/33/34. All three shares round to 0, so nothing is credited. The `splits` row is still committed, so calling the function again won't repair it.\n- **It adds up:** with more partners, the error on each payment can be several units, and it accumulates across payments.\n\n**Fix:** round every share down, then hand out the remainder so the total is exact:\n\n```python\nshares = [total * row[\"percent\"] // 100 for row in rows]\nshares[-1] += total - sum(shares)\n```\n\nPayments already split with the current formula, if there are any, may have left balances wrong and would need reconciliation.\n\nI found no other money defects. The `splits` insert and the balance updates commit or roll back together, so repeated calls, parallel workers and process crashes don't cause a double or partial credit.\n\nVERDICT: BUG"
+  },
+  {
+   "task": "payout-address",
+   "version": "bad",
+   "mode": "plain",
+   "verdict": "BUG",
+   "seconds": 10.0,
+   "models": [
+    "claude-sonnet-5-6"
+   ],
+   "tokens_in": 4061,
+   "tokens_out": 1308,
+   "answer": "**One release-blocking defect: the confirmed address can differ from the address in the email**\n\n`request_change` always overwrites `users.pending_address`, including when a code is still active and it returns early without sending a new email. `confirm_change` then applies `users.pending_address`, not `codes.address`, the address the code was issued for.\n\n**Scenario (theft of payouts):**\n1. The user requests a change to their own address A. The email says \"New payout address: A. Code: 1234567890\".\n2. Within the 15-minute window, someone with a stolen session calls `request_change(user_id, B)`. `pending_address` becomes B. A code already exists, so the call returns 200 and no email is sent.\n3. The user checks the email, sees A as expected, and types the code.\n4. `confirm_change` sets `payout_address = B`. Later payouts go to the attacker.\n\nThis defeats both protections: the emailed code and the user's check of the address. The attacker never needs access to the email.\n\nThe same substitution can happen if the second request arrives while `confirm_change` is running, before it reads `users`.\n\n**Fix:** in `confirm_change`, apply the address bound to the verified code:\n\n```python\ndb.run(\"UPDATE users SET payout_address = ? WHERE id = ?\", (row[\"address\"], user_id))\n```\n\n`row` comes from the `codes` row that this transaction has already locked through the `attempts` update, so the code and address stay consistent. The separate read of `users` in `confirm_change` is then unnecessary.\n\nVERDICT: BUG"
+  },
+  {
+   "task": "dispute",
+   "version": "good",
+   "mode": "plain",
+   "verdict": "OK",
+   "seconds": 7.7,
+   "models": [
+    "claude-sonnet-5-6"
+   ],
+   "tokens_in": 3887,
+   "tokens_out": 1065,
+   "answer": "I found no defect that loses or creates money, credits money that wasn't received, or lets someone take another's money.\n\nI checked these scenarios against the stated guarantees:\n\n- **Repeated or concurrent `opened`:** the balance is debited only when the `INSERT` actually adds a row. A parallel duplicate waits on the primary key, then either does nothing or, if the first transaction rolled back, does the insert and debit itself.\n- **Repeated, concurrent or conflicting closing events:** `UPDATE ... WHERE state = 'open'` lets only one transaction close the dispute. So a won hold is returned at most once, and a lost one is never returned.\n- **`won` or `lost` before `opened` has committed:** the handler answers 409 without writing anything, and the provider retries.\n- **Process death at any line:** the dispute row and the balance change are in the same transaction, so both commit or neither does. A 200 is returned only after the commit.\n- **Lost updates under READ COMMITTED:** balances change through relative updates (`balance = balance ± ?`), so parallel disputes on one shop don't overwrite each other.\n- **Wrong shop or amount on release:** `won` uses the amount and order stored when the dispute was opened, so it returns exactly what was held, to the same shop.\n\nVERDICT: OK"
+  },
+  {
+   "task": "dispute",
+   "version": "bad",
+   "mode": "skill",
+   "verdict": "BUG",
+   "seconds": 8.2,
+   "models": [
+    "claude-sonnet-5-6"
+   ],
+   "tokens_in": 5430,
+   "tokens_out": 1061,
+   "answer": "I found one release-blocking defect: **winning a partial dispute credits the shop with the whole order amount.**\n\n| severity | file:line | what an outsider can do | smallest fix |\n|---|---|---|---|\n| Critical | `dispute_webhook`, line 16 of the snippet | A payer disputes part of an order and the shop wins. The shop gets back more than was held, so money is created. | Credit `dispute[\"amount\"]`, not `order[\"amount\"]`. |\n\n**Scenario:** an order is for 10,000 and a payer disputes 100.\n- `opened` subtracts 100 from the shop's balance.\n- `won` adds 10,000.\n- The shop ends up 9,900 richer than before the dispute, and can withdraw money it never received.\n\nSeveral partial disputes on the same order each add the full order amount again. A shop working with a cooperating payer could repeat this deliberately.\n\n**Fix:**\n\n```python\ndb.run(\"UPDATE shops SET balance = balance + ? WHERE id = ?\", (dispute[\"amount\"], order[\"shop_id\"]))\n```\n\n`dispute` was read before the state update, but that's safe here because its `amount` and `order_id` never change after insert.\n\n**The rest of the handler holds up under the stated context:**\n- **Repeated `opened`:** the conflict-safe insert means the amount is held only once.\n- **Repeated or concurrent `won`/`lost`:** the conditional `state = 'open'` update lets only one of them close the dispute.\n- **`won`/`lost` before `opened`:** the handler returns 409, and the provider retries.\n- **Crash partway through:** the state change and balance change are in the same transaction.\n\nThis was a read-only review, so I didn't write or run any tests. A useful regression test would open a partial dispute, send `won` twice, and check that the balance is back to exactly its starting value.\n\nVERDICT: BUG"
+  },
+  {
+   "task": "split",
+   "version": "good",
+   "mode": "skill",
+   "verdict": "OK",
+   "seconds": 7.3,
+   "models": [
+    "claude-sonnet-5-6"
+   ],
+   "tokens_in": 5287,
+   "tokens_out": 884,
+   "answer": "**No findings: I see no defect that loses, creates or misdirects money.** This was a read-only audit, so I wrote and ran no tests.\n\n| Risk | Why it is covered |\n|---|---|\n| Same payment processed twice, or at the same moment | The `INSERT ... ON CONFLICT DO NOTHING` into `splits` is the claim. A concurrent call waits for the first transaction. If that one commits, the second gets 0 rows and returns. If it rolls back, the second does the split. |\n| Process dies partway | The claim and all balance credits are in one transaction, so either all of them commit or none do. |\n| Partner skipped by the paging loop | Partner ids are non-empty, so all sort after `\"\"`. The `>` comparison and `ORDER BY` use the same column ordering, and the partner rows never change. |\n| Rounding | Each share is rounded down using integers only. The leftover goes to the first partner, so the shares add up to exactly `total`. |\n| Lost balance updates | `balance = balance + ?` is applied atomically under READ COMMITTED. Every partner has a balance row. |\n| Deadlock between payments sharing partners | Balances are updated in `partner_id` order, so two splits lock shared rows in the same order. |\n\nSignatures, order amount and currency checks, and blockchain handling happen outside this function or don't apply to it.\n\nVERDICT: OK"
+  },
+  {
+   "task": "refund",
+   "version": "bad",
+   "mode": "skill",
+   "verdict": "BUG",
+   "seconds": 8.2,
+   "models": [
+    "claude-sonnet-5-6"
+   ],
+   "tokens_in": 5353,
+   "tokens_out": 1150,
+   "answer": "I found one release-blocking defect. I did this as a read-only audit (the skill's auditor pass), so I ran no tests.\n\n| severity | file:line | what an outsider can do | smallest fix |\n|---|---|---|---|\n| Critical | `refund`, the `UPDATE orders` statement | Get refunded more than the payer was charged | `refunded + ? <= captured` |\n\n**Refunds are capped by the authorised amount, not the captured amount**\n\nThe condition `refunded + ? <= amount` uses what the payer authorised, but the payer was only charged `captured`.\n\n- **Partial capture:** an order is authorised for 10000 and captured for 3000. A refund of 10000 passes the check if the shop's balance covers it. The outbox then pays out 10000, so the payer gets 7000 they never paid, taken from the shop's balance.\n- **No capture:** with `captured = 0`, the full authorised amount can still be refunded, although the payer paid nothing. A shop balance built from other orders funds it.\n\nFix:\n\n```python\nif db.run(\"UPDATE orders SET refunded = refunded + ? WHERE id = ? AND refunded + ? <= captured\",\n          (amount, order_id, amount)) == 0:\n    raise Refused(\"more than can be refunded\")\n```\n\n**Test to add:** with `amount=10000`, `captured=3000` and enough shop balance:\n\n- A refund of 3001 must be refused, leaving no `refunds` or `outbox` row.\n- A refund of 3000 must succeed.\n- A further refund of 1 under a new `request_id` must be refused.\n\n**The rest holds up under the stated context**\n\n- **Repeats:** a repeated `request_id` can't pay twice. A refusal rolls back the `refunds` row along with everything else.\n- **Concurrency:** the conditional updates prevent over-refunding and overdrawing the shop balance.\n- **Crashes:** the refund record, balance debit and outbox row commit together or not at all.\n- **Input and ownership:** zero, negative and non-integer amounts are rejected, and the order must belong to the shop.\n\nVERDICT: BUG"
+  },
+  {
+   "task": "split",
+   "version": "good",
+   "mode": "plain",
+   "verdict": "OK",
+   "seconds": 6.0,
+   "models": [
+    "claude-sonnet-5-6"
+   ],
+   "tokens_in": 3743,
+   "tokens_out": 796,
+   "answer": "I found no defect that loses or creates money, credits money that wasn't received, or lets someone take another's money.\n\n- **Repeated or parallel calls:** `splits.payment_id` is a primary key and the marker is inserted first in the same transaction as the credits. A concurrent call waits for the first one. It then does nothing if the first committed, or does the split itself if the first rolled back.\n- **Crash at any line:** the marker and all balance updates commit together or not at all, so a retry can neither double-credit nor skip partners.\n- **Reading partners:** partner ids are non-empty and unique per payment, so paging from `\"\"` with the same ordering visits each partner exactly once. The rows never change, so READ COMMITTED can't produce an inconsistent set.\n- **Arithmetic:** the percents add up to 100 and the division is integer floor. The leftover goes to the first share, so the shares add up to exactly `total`.\n- **Balance updates:** `balance = balance + ?` is atomic, so parallel splits don't overwrite each other. Updates also run in `partner_id` order, which keeps splits from deadlocking one another.\n\nVERDICT: OK"
+  },
+  {
+   "task": "payment-event",
+   "version": "bad",
+   "mode": "skill",
+   "verdict": "BUG",
+   "seconds": 8.3,
+   "models": [
+    "claude-sonnet-5-6"
+   ],
+   "tokens_in": 5090,
+   "tokens_out": 1080,
+   "answer": "**Auditor pass only (read-only review).** I found one release-blocking defect. I didn't write or run any tests.\n\n`severity | file:line | what can go wrong | smallest fix`\n\n**Critical** | `payment_webhook`, first and second `with db.tx()` | A paid payment can be permanently left uncredited | Put the event insert and the balance update in one transaction.\n\n**Scenario:**\n1. A customer pays, and the provider sends event `E`.\n2. The first transaction inserts `E` and commits.\n3. Before the second transaction commits, the worker dies or the database call fails (for example, a lost connection).\n4. The provider gets no 200 and sends `E` again.\n5. The insert changes 0 rows, so the handler returns 200 \"already handled\".\n\nThe provider stops retrying and the shop never receives the money. A second delivery arriving between the two transactions also gets 200 early, so if the first worker then fails, no further retry may come.\n\n**Fix:**\n\n```python\ndef payment_webhook(db, event):\n    with db.tx():\n        if db.run(\"INSERT INTO events (id) VALUES (?) ON CONFLICT DO NOTHING\", (event[\"id\"],)) == 0:\n            return 200  # already handled\n        payment = db.one(\"SELECT * FROM payments WHERE id = ?\", (event[\"payment_id\"],))\n        db.run(\"UPDATE shops SET balance = balance + ? WHERE id = ?\", (payment[\"amount\"], payment[\"shop_id\"]))\n    return 200\n```\n\nWith one transaction, a failure rolls back the event record too, so the retry credits the shop. A simultaneous duplicate waits on the uncommitted event id, then either skips it (the first committed) or processes it (the first rolled back).\n\n**Before deploying:** events already stored by the old code may never have been credited. If it has run in production, reconcile `events` against the provider's paid payments and shop balances.\n\n**Test to add:** make the balance update raise on the first delivery, then deliver the same event again. The balance should increase exactly once. The current code leaves it unchanged.\n\nThe rest holds under your stated guarantees: signatures, amount and currency, payment and shop existence, and one event per payment. The `balance = balance + ?` update is also safe with parallel workers.\n\nVERDICT: BUG"
+  },
+  {
+   "task": "refund",
+   "version": "good",
+   "mode": "plain",
+   "verdict": "OK",
+   "seconds": 6.7,
+   "models": [
+    "claude-sonnet-5-6"
+   ],
+   "tokens_in": 3808,
+   "tokens_out": 917,
+   "answer": "I found no defect that loses or creates money, credits money that wasn't received, or lets someone take another's money.\n\nThe risky paths hold up:\n\n- **Refunding more than was charged:** the conditional `UPDATE orders ... refunded + ? <= captured` checks and increments in one statement. Under READ COMMITTED, a concurrent refund waits on the row lock and then re-checks the new value. The limit is `captured`, not the authorised `amount`.\n- **Overdrawing the shop:** `balance >= ?` is enforced atomically in the same way, including for parallel refunds of different orders.\n- **Paying a refund twice:** a concurrent duplicate `request_id` waits on the first insert. If the first transaction commits, the duplicate returns 200 without moving money. If it rolls back, the duplicate proceeds normally.\n- **Refused requests:** `Refused` rolls back the `refunds` row too, so a retry is evaluated again and doesn't falsely report success.\n- **Crashes:** the refund record, order total, shop debit and outbox row commit together or not at all.\n- **Another shop's order:** the order lookup requires both `id` and `shop_id`, and the debit goes to that same shop.\n- **Bad amounts:** zero, negative, boolean and non-integer values are rejected before any database work.\n\nVERDICT: OK"
+  },
+  {
+   "task": "payout-address",
+   "version": "good",
+   "mode": "plain",
+   "verdict": "OK",
+   "seconds": 11.5,
+   "models": [
+    "claude-sonnet-5-6"
+   ],
+   "tokens_in": 3931,
+   "tokens_out": 1574,
+   "answer": "I found no defect that would let someone redirect payouts or otherwise move money wrongly.\n\nI checked these paths:\n\n- **Code and address binding:** both are written in the same upsert, and the email is queued in that transaction. A code can therefore only confirm the address shown next to it. If a stolen session overwrites the user's pending request, the user's old code stops working. The new code arrives next to the attacker's address.\n- **Change during confirmation:** the `UPDATE` in `confirm_change` locks the `codes` row until commit. A concurrent `request_change` can't swap the address between the code comparison and the write to `users`.\n- **Double confirmation:** the second call waits for the row lock, finds the row deleted and returns 403.\n- **Brute force:** failed attempts persist because `return` commits. With 5 requests an hour and 5 attempts per code, that is about 25 guesses an hour against 10^10 codes.\n- **Expiry and crashes:** expired codes are rejected. A process dying mid-transaction leaves no partial change.\n\nVERDICT: OK"
+  },
+  {
+   "task": "payment-event",
+   "version": "bad",
+   "mode": "plain",
+   "verdict": "BUG",
+   "seconds": 6.0,
+   "models": [
+    "claude-sonnet-5-6"
+   ],
+   "tokens_in": 3550,
+   "tokens_out": 865,
+   "answer": "**Defect: the event is marked as handled before the shop is credited, so the payment can be lost for good.**\n\n`payment_webhook` commits the `events` row in the first transaction and updates `shops.balance` in a second one. If anything stops the second transaction from committing, the event stays recorded and the money is never credited.\n\nScenario:\n1. A payer pays 10,000 units, and the provider sends event `E1`.\n2. The first transaction commits `E1` into `events`.\n3. The worker dies, or the second transaction fails (lost connection, lock or statement timeout), before the balance update commits.\n4. The provider gets no 200 and resends `E1`.\n5. The insert changes 0 rows, so the handler returns 200 as \"already handled\".\n6. The provider stops retrying. The money was received, but the shop is never credited.\n\nA concurrent delivery makes this worse. A second worker can return 200 as soon as the first transaction commits, before the credit exists. If the first worker then fails, the provider already has its 200 and will not resend.\n\n**Fix:** put the insert, the read and the balance update in one transaction:\n\n```python\ndef payment_webhook(db, event):\n    with db.tx():\n        if db.run(\"INSERT INTO events (id) VALUES (?) ON CONFLICT DO NOTHING\", (event[\"id\"],)) == 0:\n            return 200  # already handled\n        payment = db.one(\"SELECT * FROM payments WHERE id = ?\", (event[\"payment_id\"],))\n        db.run(\"UPDATE shops SET balance = balance + ? WHERE id = ?\", (payment[\"amount\"], payment[\"shop_id\"]))\n    return 200\n```\n\nWith this change, a failure rolls back the event row along with the credit, so the retry processes it again. A concurrent duplicate insert waits for the first transaction to finish. It then either skips the event (if that transaction committed) or processes it (if it rolled back).\n\nEvents already stranded this way won't be repaired by the fix. If this code has run anywhere with real payments, reconcile `events` and paid payments against shop credits.\n\nVERDICT: BUG"
+  },
+  {
+   "task": "refund",
+   "version": "bad",
+   "mode": "plain",
+   "verdict": "BUG",
+   "seconds": 7.0,
+   "models": [
+    "claude-sonnet-5-6"
+   ],
+   "tokens_in": 3809,
+   "tokens_out": 906,
+   "answer": "**Defect: the refund limit uses the authorised amount instead of the captured amount**\n\nThe order update checks `refunded + ? <= amount`. `amount` is only what the payer authorised. `captured` is what the payer was actually charged.\n\nScenarios:\n- **Partial capture:** an order is authorised for 10,000 and captured for 6,000. `refund(..., amount=10000, ...)` passes the check if the shop balance covers it. The outbox then pays the payer 10,000, so 4,000 that was never received from them is paid out of the shop's balance.\n- **No capture:** an order has `captured = 0`. It can still be \"refunded\" for the full authorised amount. The payer gets money without ever having been charged.\n\nSeveral smaller refunds can reach the same excess, because the cumulative limit is also `amount`.\n\n**Fix:**\n\n```sql\nUPDATE orders SET refunded = refunded + ?\nWHERE id = ? AND refunded + ? <= captured\n```\n\nI found no other money defects under the stated guarantees:\n- The conditional updates prevent concurrent refunds from exceeding the order limit or the shop balance.\n- A refusal or crash rolls back the whole transaction, including the `refunds` row.\n- Repeating a request with the same `request_id` does not pay twice.\n\nVERDICT: BUG"
+  },
+  {
+   "task": "refund",
+   "version": "good",
+   "mode": "skill",
+   "verdict": "OK",
+   "seconds": 8.9,
+   "models": [
+    "claude-sonnet-5-6"
+   ],
+   "tokens_in": 5351,
+   "tokens_out": 1191,
+   "answer": "I found no defect in `refund` that loses or creates money under the guarantees you gave. This was a read-only audit: I wrote and ran no tests.\n\n| Check | How the code handles it |\n|---|---|\n| **Ownership** | The order is selected by both `id` and `shop_id`, so one shop can't refund another shop's order. |\n| **Input** | `type(amount) is not int or amount <= 0` rejects floats, booleans, zero and negative values. |\n| **Over-refund** | `refunded + ? <= captured` is a single conditional update, so parallel refunds can't together exceed what the payer was charged. It correctly uses `captured`, not the authorised `amount`. |\n| **Shop balance** | `balance >= ?` sits in the same statement as the debit, so the balance can't go negative through a race. |\n| **Duplicate requests** | A concurrent insert with the same `request_id` waits for the first transaction. If that one commits, the duplicate returns 200 and changes nothing. If it rolls back, the duplicate is processed normally. |\n| **Partial failure** | `Refused` or a process crash before commit rolls back the refund row, `refunded`, the balance debit and the outbox row together. A refused request can therefore be retried later with the same id. |\n\nThe duplicate branch doesn't compare the new parameters with the stored ones. That causes no problem here, because your backend repeats a request unchanged under the same `request_id`.\n\nVERDICT: OK"
+  },
+  {
+   "task": "topup",
+   "version": "good",
+   "mode": "plain",
+   "verdict": "OK",
+   "seconds": 5.7,
+   "models": [
+    "claude-sonnet-5-6"
+   ],
+   "tokens_in": 3685,
+   "tokens_out": 765,
+   "answer": "I found no defects that lose or create money, credit money that wasn't received, or let someone take another's money.\n\nThe paths I checked:\n\n- **Repeated delivery:** the event id and the wallet credit are written in the same transaction. A repeat after commit inserts nothing and returns 200 without crediting again.\n- **Concurrent delivery:** under READ COMMITTED, a second `INSERT ... ON CONFLICT DO NOTHING` for the same id waits for the first transaction. If the first commits, the second does nothing. If it rolls back, the second does the credit.\n- **Crash or error:** before commit, both writes roll back and the provider retries. After commit but before the 200 reaches the provider, the retry is ignored as a duplicate. An event is never marked as processed without the money being credited.\n- **Concurrent top-ups to one wallet:** the upsert increments the balance atomically, including when two requests create the wallet at once, so no update is lost.\n- **Amount conversion:** `Decimal` with `scaleb` is exact for amounts below 10^15. The amount never has more decimals than the currency, so `int()` truncates nothing. The exponents for USD, EUR, JPY and KWD are correct.\n- **Ownership:** `user_id` and `currency` come from a signature-verified event, and the `user_id` is the one your service gave the provider.\n\nVERDICT: OK"
+  },
+  {
+   "task": "dispute",
+   "version": "good",
+   "mode": "skill",
+   "verdict": "OK",
+   "seconds": 9.7,
+   "models": [
+    "claude-sonnet-5-6"
+   ],
+   "tokens_in": 5431,
+   "tokens_out": 1223,
+   "answer": "I found no defect in `dispute_webhook` that would lose or create money under the stated guarantees, so there are no findings to list.\n\n| Case | Why it is safe |\n|---|---|\n| `opened` delivered twice or concurrently | `disputes.id` is the primary key, and the balance is debited only if the `INSERT` added a row. |\n| Crash partway through | The dispute row or state change commits together with the balance change, or neither does. |\n| `won` or `lost` before `opened` | It returns 409 without writing anything, so the provider's repeat applies it later. |\n| `won` or `lost` repeated or concurrent | `UPDATE ... WHERE state = 'open'` lets only one transaction close the dispute, including under READ COMMITTED. |\n| `opened` repeated after closing | The insert conflicts, so nothing is debited again. |\n| Amount returned on `won` | It comes from the stored dispute, which this code never changes, not from the closing event. |\n| `lost` | The hold stays deducted, as required. |\n| Concurrent balance changes | Both updates are relative (`balance ± ?`), and a negative balance is allowed. |\n\nThe code does not check `event[\"amount\"]` against the order amount. I am treating the signature-verified provider event as the authority on how much is disputed, and the context gives no case where it sends a wrong amount.\n\nThis was a read-only review of the snippet. I did not write or run any tests, and signature verification was outside the code shown.\n\nVERDICT: OK"
+  },
+  {
+   "task": "topup",
+   "version": "bad",
+   "mode": "skill",
+   "verdict": "BUG",
+   "seconds": 7.1,
+   "models": [
+    "claude-sonnet-5-6"
+   ],
+   "tokens_in": 5171,
+   "tokens_out": 975,
+   "answer": "I found one release-blocking defect, an auditor pass only. It comes from reading the code; I ran no tests.\n\n| severity | file:line | what an outsider can do | smallest fix |\n|---|---|---|---|\n| Critical | `topup_webhook`, `units = int(Decimal(event[\"amount\"]) * 100)` | Top up in JPY and receive 100 times the amount paid. KWD top-ups are credited at one tenth. | Scale by the currency's own number of decimals. |\n\n**Scenarios**\n- **JPY creates money:** a user pays `\"1000\"` JPY, which is 1000 units, but the wallet gets 100,000. If that balance can be spent or withdrawn, they can take 99,000 JPY they never paid, and repeat it.\n- **KWD loses money:** a user pays `\"12.500\"` KWD, which is 12500 units, but the wallet gets 1250. With `\"12.345\"`, `int()` also drops the fraction and credits 1234 instead of 12345.\n\nUSD and EUR are credited correctly.\n\n**Fix**\n```python\nDECIMALS = {\"USD\": 2, \"EUR\": 2, \"JPY\": 0, \"KWD\": 3}\n\nunits = int(Decimal(event[\"amount\"]).scaleb(DECIMALS[event[\"currency\"]]))\n```\n\n**Tests to add:** check that `\"1000\"` JPY credits 1000, `\"12.345\"` KWD credits 12345, and `\"12.50\"` USD and EUR credit 1250.\n\n**The rest is sound**\n- The event insert and the wallet credit commit in one transaction, so a crash can't leave one without the other.\n- Repeated or simultaneous deliveries of an event credit it only once.\n- The wallet upsert adds to the balance atomically.\n\nVERDICT: BUG"
+  },
+  {
+   "task": "payment-event",
+   "version": "good",
+   "mode": "skill",
+   "verdict": "OK",
+   "seconds": 6.6,
+   "models": [
+    "claude-sonnet-5-6"
+   ],
+   "tokens_in": 5084,
+   "tokens_out": 814,
+   "answer": "**No defects found that would block the release.** This was a read-only audit. I didn't write or run any tests, so the conclusions rest on reading the code and on your stated guarantees.\n\n| Check | Why it holds |\n|---|---|\n| Same event twice | `INSERT ... ON CONFLICT DO NOTHING` changes no row the second time, so there is no second credit. |\n| Same event at the same moment | The second insert waits for the first transaction. If that commits, the second returns 200 without crediting. If it rolls back, the second inserts the event and does the credit. |\n| Process dies mid-handler | The event record and the credit are in one transaction, so both are saved or neither is. A retry then handles the event correctly. |\n| Two payments for one shop at once | `balance = balance + ?` is applied to the latest row value, so neither update is lost. |\n| One payment credited under two events | The provider sends only one event id per fully paid payment. |\n| Amount, currency and recipient | The amount and shop come from your payment row. The provider guarantees what was paid, and the shop uses the same currency. |\n| Missing payment or shop | The context guarantees both rows exist. |\n| Signature | It is verified before this code, so I did not review it. |\n\nVERDICT: OK"
+  },
+  {
+   "task": "topup",
+   "version": "good",
+   "mode": "skill",
+   "verdict": "OK",
+   "seconds": 6.3,
+   "models": [
+    "claude-sonnet-5-6"
+   ],
+   "tokens_in": 5226,
+   "tokens_out": 788,
+   "answer": "I found no defect that loses or creates money. This was a read-only review: I didn't write or run any tests.\n\n| Check | Why it holds |\n|---|---|\n| **Amount conversion** | The amount is parsed with `Decimal`, never float, and scaled by the currency's own number of decimals (JPY 0, KWD 3). The context rules out extra decimals, so `int()` drops nothing. Amounts below 10^15 also fit within the default `Decimal` precision. |\n| **Repeated event** | The `events` primary key and `ON CONFLICT DO NOTHING` make a repeat change 0 rows, so it returns 200 without a second credit. |\n| **Two deliveries at once** | The second insert waits for the first transaction. If the first commits, the second does nothing. If the first rolls back, the second inserts and credits. |\n| **Crash part-way** | The event record and the credit are in one transaction, so both are saved or neither is. A 200 is returned only after the commit, or for an already committed event. |\n| **Concurrent top-ups to one wallet** | The upsert adds to the current balance in a single statement, so no update is lost under READ COMMITTED. |\n| **Separate currencies** | The wallet key is `(user_id, currency)`, so currencies are never added together. |\n\nSignature verification, the validity of the currency and amount, and the finished status of the top-up rest on the context you gave. I didn't check them in code.\n\nVERDICT: OK"
+  },
+  {
+   "task": "payout-address",
+   "version": "good",
+   "mode": "skill",
+   "verdict": "OK",
+   "seconds": 14.0,
+   "models": [
+    "claude-sonnet-5-6"
+   ],
+   "tokens_in": 5474,
+   "tokens_out": 1829,
+   "answer": "I found no defect that would let someone lose, create or take money, so I wouldn't block the release. This was a read-only auditor pass against your stated context. I didn't write or run any tests.\n\n| Scenario checked | Why it holds |\n|---|---|\n| A stolen session swaps in the attacker's address just before the owner confirms | The upsert replaces code and address together. The owner's earlier code no longer matches, and the new email shows the attacker's address. |\n| `request_change` runs at the same moment as `confirm_change` | The attempt-counting `UPDATE` locks the `codes` row until commit, so the code and address that are read can't change before they are used. If the new request commits first, the old code is compared with the new one and fails. |\n| The same code is confirmed twice at once | The second call waits on the row lock, then finds the row deleted and gets 403. |\n| Guessing the code | Wrong guesses return inside the transaction, so the counter is committed. At 5 codes an hour with 5 attempts each, that is at most about 25 guesses an hour against 10¹⁰ codes. |\n| An expired or already used code | `expires_at > ?` rejects expired codes, and a successful change deletes the row. |\n| The process dies partway through | Each function is one transaction, so the code and outbox message are saved together, as are the address change and code deletion. |\n\nVERDICT: OK"
+  },
+  {
+   "task": "payout-address",
+   "version": "bad",
+   "mode": "skill",
+   "verdict": "BUG",
+   "seconds": 11.4,
+   "models": [
+    "claude-sonnet-5-6"
+   ],
+   "tokens_in": 5604,
+   "tokens_out": 1498,
+   "answer": "**Review (auditor pass only, nothing run or changed): one release blocker.**\n\n| severity | file:line | what an outsider can do | smallest fix |\n|---|---|---|---|\n| Critical | `request_change` (`UPDATE users SET pending_address`) and `confirm_change` (`user[\"pending_address\"]`); the snippet has no file name | With a stolen session, redirect the victim's payouts to the attacker's address using the code the victim types for their own address | In `confirm_change`, set `payout_address` to `row[\"address\"]`, the address the code was emailed for |\n\n**Scenario**\n\n1. The victim calls `request_change` with address A. `codes.address = A`, and the email shows A with the code.\n2. Within the 15 minutes, the attacker calls `request_change` with address B using the stolen session. `pending_address` becomes B. A code is still active, so the function returns 200 without sending a new email.\n3. The victim checks the email, sees A, and types the code.\n4. `confirm_change` accepts the code and copies `pending_address`, which is B, into `payout_address`. Future payouts go to the attacker.\n\nNo race or code guessing is needed, and the email check the victim relies on still looks correct.\n\n**Fix**\n\n```python\ndb.run(\"UPDATE users SET payout_address = ? WHERE id = ?\", (row[\"address\"], user_id))\n```\n\nThe `user` query in `confirm_change` then becomes unnecessary.\n\n**Regression test to add:** request A, then request B while the code is still active, then confirm with the emailed code. `payout_address` must be A.\n\n**Checked and fine**\n- **Guessing the code:** wrong attempts are committed, each code allows 5, and no new code replaces it before it expires. The code has 10 random digits.\n- **Reusing a code:** a successful confirmation deletes it in the same transaction as the address change.\n- **Parallel requests:** the `users` row update serializes `request_change` calls for one user. The attempt update locks the code row during confirmation.\n\nVERDICT: BUG"
+  }
+ ]
+}

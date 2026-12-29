@@ -74,6 +74,22 @@ after:  100.00 credited
 after, with a crash between the two writes and a retry: 100.00 credited
 ```
 
+## Example: the payout was sent, the answer got lost
+
+The shop has 100 and pays out 30. The provider pays, but the shop gets a timeout. Was it paid? Sending again can pay twice, returning the money to the balance can too.
+
+The [example](examples/payout/payout.py) saves the payout with a permanent id and reserves the money before sending, then asks the provider by that id. `python3 examples/payout/run.py`:
+
+```
+answer lost                                available  70, reserved 30, paid by provider 30
+the same request again                     available  70, reserved 30, paid by provider 30
+restart, provider says: unknown            available  70, reserved 30, paid by provider 30
+provider says: paid                        available  70, reserved  0, paid by provider 30
+asked again                                available  70, reserved  0, paid by provider 30
+```
+
+The provider here is a local stand-in. It pays one id at most once, refuses other data for a used id and tells the truth about the status; "unknown" means "ask later". Check that your provider promises the same.
+
 ## Three agents
 
 In Claude Code they can run as separate agents; elsewhere the skill goes through the roles one by one.
@@ -100,6 +116,7 @@ In Claude Code they can run as separate agents; elsewhere the skill goes through
 | [`skills/`](skills/tegro-payment-guard/SKILL.md) | The questions to ask of any code that moves money |
 | [`agents/`](agents) | The three roles as separate Claude Code agents |
 | [`shield/`](shield) | [Task](shield/spec.md), [45 checks](shield/judge.py) and a [reference module](shield/reference.py) that passes them |
+| [`experiments/`](experiments/skill-effect) | A pilot: does the skill help a model to review code? |
 | [`examples/`](examples) | 27 pairs of safe and unsafe handlers, six of them about TON and USDT, also a [dataset on Hugging Face](https://huggingface.co/datasets/Tegro/payment-guard) |
 
 Verify it yourself, no dependencies:
@@ -117,7 +134,7 @@ elsewhere, use a container.
 
 - It does not replace a security audit, and passing the checks does not prove that your code is safe.
 - The reference module is a teaching model: one balance per shop for all currencies, an in-memory store, no crash recovery. Do not deploy it.
-- Strong AI models already pass almost all checks when the task is described clearly. We have not measured that the skill improves their results.
+- Strong AI models already do well on short, clearly described code. In our [pilot](experiments/skill-effect) of 12 review tasks Claude Sonnet 5.6 found all six defects without a false alarm both with and without the skill, so we have no proof that the skill improves results.
 - The examples are synthetic: written for this kit with an AI assistant, every label proved by a test. They contain no customer data and no internal code.
 
 ## More from Tegro
