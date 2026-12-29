@@ -1,4 +1,4 @@
-<p align="center"><img src="assets/banner.png" alt="Tegro Payment Guard: AI agents that protect payment and blockchain code" width="100%"></p>
+<p align="center"><img src="assets/banner.png" alt="Tegro Payment Guard: open-source toolkit for reviewing payment code" width="100%"></p>
 
 # Tegro Payment Guard
 
@@ -18,7 +18,12 @@ Works with **Codex, Claude Code, Cursor, Gemini CLI** and other assistants that 
 npx skills add TegroTON/tegro-payment-guard
 ```
 
-Then ask: **"Check my payment code with tegro-payment-guard."** The skill plays all three roles below by itself.
+Then ask for what you need:
+
+| You write | You get |
+|---|---|
+| **"Check my payment code with tegro-payment-guard"** | A report: severity, file and line, what an outsider can do, the smallest fix. Nothing is changed |
+| **"Fix the confirmed findings and prove them with tests"** | Tests for each finding, the smallest fixes, all payment tests run again |
 
 <details>
 <summary><b>Separate agents in Claude Code</b></summary>
@@ -36,6 +41,38 @@ The plugin installs the skill and the agents together:
 
 Give it the file [`SKILL.md`](skills/tegro-payment-guard/SKILL.md), or copy its folder to `.agents/skills/` in your project.
 </details>
+
+## Example: one payment, two webhooks
+
+A teaching example. Payment providers repeat a webhook until they get an answer, so the same payment can arrive twice.
+
+**1. The code**, end of [`webhook.py`](examples/demo/webhook.py):
+
+```python
+    store.set_status(order["id"], "paid")
+    store.credit(order["shop"], order["amount"])
+```
+
+**2. The auditor**, first of its four findings ([full report](examples/demo/audit.md)):
+
+> **Critical | webhook.py:18-19 | One payment can be credited several times.** Nothing checks whether the order is already paid.
+
+**3. The fix**: change the status in one conditional write, credit only if it changed, and save both in one database transaction.
+
+```python
+    with store.transaction():
+        if store.claim(order["id"], "pending", "paid"):
+            store.credit(order["shop"], order["amount"])
+```
+
+**4. The proof**: `python3 examples/demo/run.py`, also run by [CI](https://github.com/TegroTON/tegro-payment-guard/actions/workflows/ci.yml) on every change.
+
+```
+One payment of 100.00 USD, the webhook arrives twice
+before: 200.00 credited
+after:  100.00 credited
+after, with a crash between the two writes and a retry: 100.00 credited
+```
 
 ## Three agents
 
@@ -70,6 +107,7 @@ Verify it yourself, no dependencies:
 ```bash
 cd examples && python3 check.py                    # proves all 27 pairs
 cd ../shield && python3 judge.py < reference.py    # 0 failed checks
+python3 test_judge.py                              # broken code never gets a green check
 ```
 
 `shield/loop.py` lets a model write the module, shows it the failed checks and asks for a fix. It runs that code in the macOS sandbox;

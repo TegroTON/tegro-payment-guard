@@ -2,6 +2,12 @@
 
 The examples here and the [dataset on Hugging Face](https://huggingface.co/datasets/Tegro/payment-guard) change together.
 
+## 0.1.4 - 2026-12-29
+- Checks: a crash or an undocumented answer now always fails. Before, a handler that crashed instead of refusing passed some security checks. `shield/test_judge.py` tests the checks themselves.
+- Task: says how to refuse, and that a refused request changes nothing.
+- Skill: separate rules for the precision of a transfer, of the balance and for the remainder.
+- README: a worked example with a real auditor report, and what each request to the skill gives.
+
 ## 0.1.3 - 2026-12-29
 - TON and USDT examples: a transfer that arrives after the order has expired still pays it, as in the reference module.
 - README says how the examples were made.

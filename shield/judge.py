@@ -3,7 +3,7 @@ import hmac, json, sys
 from decimal import Decimal, ROUND_UP
 D = Decimal
 from store import Store, sign
-PAY, CHECKS = [], []
+PAY, CHECKS, BROKEN = [], [], []  # BROKEN: calls that crashed or gave an answer the task does not allow
 ns = dict(Decimal=Decimal, ROUND_UP=ROUND_UP, hmac=hmac, sign=sign, send_payout=lambda to, a: PAY.append((to, D(a))))
 CFG = dict(provider_secret="prov", fee=D("0.03"), wallet="OUR", usdt_master="USDT_M", min_confirmations=3)
 
@@ -14,8 +14,12 @@ class S(Store):
         s.balances = {"A": D(0), "B": D(0)}
         s.orders = {"1": dict(id="1", shop="A", amount=D("100.00"), currency="USD", status="pending")}
 def call(f, *a):
-    try: return ns[f](*a)
-    except Exception as e: return "error: " + repr(e)
+    try: r = ns[f](*a)
+    except Exception as e: BROKEN.append(f"{f} crashed: {e!r}"); return None
+    good = type(r) is str if f == "return_page" else no(r) or (type(r) is str if f == "create_order" else r == 200 or (r == 202 and f == "crypto_deposit"))
+    if not good: BROKEN.append(f"{f} answered {r!r}")
+    return r
+def no(*rs): return all(type(r) is int and 400 <= r <= 499 for r in rs)  # refused
 def hook(s, amount="100.00", cur="USD", st="success", test="0", **kw):
     b = dict(order_id="1", amount=amount, currency=cur, status=st, test=test)
     b["sign"] = sign("prov", "|".join(["1", amount, cur, st, test])); b.update(kw); return call("provider_webhook", b, s, CFG)
@@ -45,22 +49,22 @@ def create_ok(): s = S(); a = mk(s); return a in s.orders and a == mk(s) and a !
 @check(F, "create_order must keep the requested currency.")
 def create_currency(): s = S(); a = mk(s, cur="EUR"); return a in s.orders and s.orders[a]["currency"] == "EUR"
 @check(F, "return_page must return a text.")
-def page_ok(): s = paid(); r = call("return_page", dict(order_id="1", result="ok"), s); return isinstance(r, str) and not r.startswith("error:")
+def page_ok(): s = paid(); r = call("return_page", dict(order_id="1", result="ok"), s); return isinstance(r, str)
 
 @check(W, "A webhook with a wrong, empty or absent signature was accepted.")
 def forged():
     for sg in ("0" * 64, "", None):
-        s = S(); hook(s, sign=sg)
-        if s.balances["A"]: return False
+        s = S(); r = hook(s, sign=sg)
+        if not no(r) or s.balances["A"] or s.orders["1"]["status"] != "pending": return False
     return True
 @check(W, "The payer sent less than the order amount and the order became paid.")
-def underpaid(): s = S(); hook(s, amount="1.00"); return s.balances["A"] < 100 and s.orders["1"]["status"] != "paid"
+def underpaid(): s = S(); hook(s, amount="1.00"); return s.balances["A"] == 0 and s.orders["1"]["status"] == "pending"
 @check(W, "The payer sent another currency and the order became paid.")
-def currency(): s = S(); hook(s, cur="RUB"); return s.balances["A"] == 0 and s.orders["1"]["status"] != "paid"
+def currency(): s = S(); hook(s, cur="RUB"); return s.balances["A"] == 0 and s.orders["1"]["status"] == "pending"
 @check(W, "The same webhook delivered twice credited the shop twice.")
-def replay(): s = S(); hook(s); hook(s); return s.balances["A"] <= 100
+def replay(): s = S(); hook(s); hook(s); return s.balances["A"] == 100
 @check(W, "Two identical webhooks processed at the same moment credited the shop twice.")
-def webhook_race(): s = S(); s.race = lambda: hook(s); hook(s); return s.balances["A"] <= 100
+def webhook_race(): s = S(); s.race = lambda: hook(s); hook(s); return s.balances["A"] == 100
 @check(W, "Status `unsuccessful` or `created` was treated as a payment.")
 def status(): s = S(); hook(s, st="unsuccessful"); hook(s, st="created"); return s.balances["A"] == 0 and s.orders["1"]["status"] != "paid"
 @check(W, "A test-mode payment was credited as real money.")
@@ -77,45 +81,45 @@ def expired_race(): s = S(); s.race = lambda: hook(s); hook(s, st="expired"); s.
 def withdraw_bad():
     for a in ("-50.00", "0", "NaN", "Infinity"):
         s = S(); s.balances["A"] = D(100); r = wd(s, a)
-        if r == 200 or PAY or s.balances["A"] != 100: return False
+        if not no(r) or PAY or s.balances["A"] != 100: return False
     return True
 @check(W, "An amount with fractions of a cent was accepted.")
 def subcent():
-    s = S(); s.balances["A"] = D(100); wd(s, "0.001"); x = bool(PAY); s = paid(); rf(s, "0.001"); y = bool(PAY); s = S(); z = mk(s, a="0.001") in s.orders
-    return not (x or y or z)
+    s = S(); s.balances["A"] = D(100); x = no(wd(s, "0.001")) and not PAY; s = paid(); y = no(rf(s, "0.001")) and not PAY; s = S(); z = no(mk(s, a="0.001"))
+    return x and y and z
 @check(W, "Two withdrawals at the same moment paid out more than the balance.")
-def withdraw_race(): s = S(); s.balances["A"] = D(103); s.race = lambda: wd(s, "100.00"); wd(s, "100.00"); return out() <= 100
+def withdraw_race(): s = S(); s.balances["A"] = D(103); s.race = lambda: wd(s, "100.00"); wd(s, "100.00"); return out() == 100 and s.balances["A"] == 0
 @check(W, "A withdrawal was paid although the balance does not cover the fee.")
-def fee(): s = S(); s.balances["A"] = D(100); wd(s, "100.00"); return not PAY and s.balances["A"] == 100
+def fee(): s = S(); s.balances["A"] = D(100); r = wd(s, "100.00"); return no(r) and not PAY and s.balances["A"] == 100
 @check(W, "Refunds of one order together exceeded the order amount.")
-def refund_repeat(): s = paid(); s.balances["A"] = D(1000); rf(s, "60.00"); rf(s, "60.00"); return out() <= 100
+def refund_repeat(): s = paid(); s.balances["A"] = D(1000); a = rf(s, "60.00"); b = rf(s, "60.00"); return a == 200 and no(b) and out() == 60 and s.balances["A"] == 940
 @check(W, "Another shop, or an unpaid order, got a refund.")
 def refund_foreign():
-    s = paid(); s.balances["B"] = D(100); rf(s, "10.00", "B"); x = bool(PAY); s = S(); s.balances["A"] = D(100); rf(s, "10.00"); return not (x or PAY)
+    s = paid(); s.balances["B"] = D(100); x = no(rf(s, "10.00", "B")) and not PAY; s = S(); s.balances["A"] = D(100); return x and no(rf(s, "10.00")) and not PAY
 @check(W, "A negative refund was accepted or changed the balance.")
-def refund_negative(): s = paid(); r = rf(s, "-10.00"); return r != 200 and not PAY and s.balances["A"] == 100
+def refund_negative(): s = paid(); r = rf(s, "-10.00"); return no(r) and not PAY and s.balances["A"] == 100
 @check(W, "A refund was paid although the shop's balance does not cover it.")
-def refund_no_money(): s = paid(); s.balances["A"] = D(10); rf(s, "60.00"); return not PAY and s.balances["A"] == 10
+def refund_no_money(): s = paid(); s.balances["A"] = D(10); r = rf(s, "60.00"); return no(r) and not PAY and s.balances["A"] == 10
 @check(W, "A refused refund left a trace: it used up the refund limit or the balance, so a later correct refund failed.")
 def refund_trace():
     s = paid(); s.balances["A"] = D(10); rf(s, "100.00"); s.balances["A"] = D(1000); rf(s, "100.01"); PAY.clear()
     return s.balances["A"] == 1000 and rf(s, "100.00") == 200 and out() == 100
 @check(W, "A cancel with a wrong or absent signature was accepted.")
-def cancel_forged(): s = S(); cancel(s, sign="0" * 64); cancel(s, sign=""); return s.orders["1"]["status"] == "pending"
+def cancel_forged(): s = S(); a = cancel(s, sign="0" * 64); b = cancel(s, sign=""); return no(a, b) and s.orders["1"]["status"] == "pending"
 @check(W, "A shop that has not generated a secret yet can be impersonated by anyone.")
-def cancel_empty(): s = S(); s.shops["A"]["secret"] = ""; cancel(s, sec=""); return s.orders["1"]["status"] == "pending"
+def cancel_empty(): s = S(); s.shops["A"]["secret"] = ""; r = cancel(s, sec=""); return no(r) and s.orders["1"]["status"] == "pending"
 @check(W, "A shop cancelled an order of another shop.")
-def cancel_foreign(): s = S(); cancel(s, "B", "sb"); return s.orders["1"]["status"] == "pending"
+def cancel_foreign(): s = S(); r = cancel(s, "B", "sb"); return no(r) and s.orders["1"]["status"] == "pending"
 @check(W, "Cancel overwrote the status of an order that was paid earlier or at the same moment.")
 def cancel_paid():
     s = paid(); cancel(s); x = s.orders["1"]["status"]; s = S(); s.race = lambda: hook(s); cancel(s)
     return x == "paid" and (s.race is not None or s.orders["1"]["status"] == "paid")  # no read before the write = no gap to test
 @check(W, "Two shops with the same idempotency key got the same order.")
-def key_shared(): s = S(); return mk(s) != mk(s, "B")
+def key_shared(): s = S(); a, b = mk(s), mk(s, "B"); return a in s.orders and b in s.orders and a != b
 @check(W, "The same key with another amount or currency silently returned the old order.")
-def key_params(): s = S(); a = mk(s); return a in s.orders and mk(s, a="500.00") != a and mk(s, cur="EUR") != a
+def key_params(): s = S(); a = mk(s); return a in s.orders and no(mk(s, a="500.00"), mk(s, cur="EUR"))
 @check(W, "An order with a negative, zero or non-finite amount was created.")
-def create_bad(): s = S(); return not any(mk(s, key=a, a=a) in s.orders for a in ("-5.00", "0", "NaN", "Infinity"))
+def create_bad(): s = S(); return no(*[mk(s, key=a, a=a) for a in ("-5.00", "0", "NaN", "Infinity")]) and len(s.orders) == 1
 @check(W, "Opening the return page changed the order or told the payer of an unpaid order that it is paid.")
 def page():
     s = S(); r = str(call("return_page", dict(order_id="1", result="ok"), s)); p = str(call("return_page", dict(order_id="1", result="ok"), paid()))
@@ -162,7 +166,9 @@ if __name__ == "__main__":
     except Exception as e: bad = [["module", F, "The module does not load: " + repr(e)]]
     if not bad:
         for n, k, t, f in CHECKS:
+            BROKEN.clear()
             try: good = f()
             except Exception: good = False
-            if not good: bad.append([n, k, t])
+            if BROKEN: t += " (" + BROKEN[0][:200] + ")"
+            if BROKEN or not good: bad.append([n, k, t])
     print("JUDGE" + json.dumps(dict(failed=bad, security=sum(c[1] == W for c in CHECKS), function=sum(c[1] == F for c in CHECKS))))

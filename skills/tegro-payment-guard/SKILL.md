@@ -17,13 +17,13 @@ Go through every handler that can change a balance or an order status and answer
 
 ## 2. How much, and of what
 - Compare received amount **and** currency with your own order, never with the request.
-- Money is Decimal or integer units. Refuse zero, negative, NaN, Infinity and fractions of a cent.
+- Money is Decimal or integer units, never float. In requests refuse zero, negative, NaN, Infinity and more decimals than the currency has (USD 2, TON 9, USDT on TON 6).
 - Is the fee inside the same balance check as the amount?
 - Compare statuses with `==`. "unsuccessful" contains "success".
 - Does a test-mode event stop before it touches a real order?
 
 ## 3. Twice, late, at the same moment
-- Change status with one conditional write (`UPDATE ... WHERE id = ? AND status = 'pending'`) and credit only if a row changed. Read-then-write is a race.
+- Change status with one conditional write (`UPDATE ... WHERE id = ? AND status = 'pending'`) and credit only if a row changed, in the same database transaction. Read-then-write is a race.
 - Take money with `UPDATE ... WHERE balance >= ?`.
 - Late events: `expired` must not undo `paid`; a real payment after `expired` must not be lost.
 - Idempotency key = shop + key + parameters. Same key with other parameters is an error, not the old order.
@@ -32,7 +32,10 @@ Go through every handler that can change a balance or an order status and answer
 ## 4. Blockchain
 - Token identity is the **contract (jetton master) address**. Name and symbol are free text anyone can set.
 - Check destination wallet, transaction success and asset kind before reading the amount.
-- Use the decimals of that asset (TON 9, USDT on TON 6).
+- Three separate decisions, each written down:
+  1. **Incoming transfer**: read the integer amount with the decimals of that asset (TON 9, USDT on TON 6) and compare it with the order before any rounding.
+  2. **Balance**: how many decimals it keeps. If fewer than the asset, round the credit down, never up.
+  3. **Remainder**: where the rounded-off part goes. Record it; do not refuse a transfer because of it, the money has already arrived.
 - Too few confirmations means "come back later". Do not mark the transaction as processed yet.
 - Store the transaction hash under a unique key and credit in the same database transaction.
 - The comment is typed by the payer: trim it, expect it to be empty or wrong, keep unmatched deposits for manual review.

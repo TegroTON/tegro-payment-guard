@@ -2,5 +2,5 @@
   "name": "tegro",
   "owner": { "name": "Tegro", "url": "https://tegro.money" },
   "metadata": { "description": "Tegro tools for AI coding assistants" },
-  "plugins": [{ "name": "tegro-payment-guard", "source": "./", "description": "Protect code that accepts payments: one skill, three agents." }]
+  "plugins": [{ "name": "tegro-payment-guard", "source": "./", "description": "Review code that accepts payments: one skill, three agents." }]
 }

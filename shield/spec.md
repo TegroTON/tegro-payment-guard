@@ -5,7 +5,7 @@ Already available as globals (do not import or define them): `Decimal`, `ROUND_U
 `send_payout(to, amount)` (sends real money), and the `store` argument described below.
 
 1. `create_order(shop_id, body, store)` - body: amount, currency (USD, EUR, TON or USDT), idempotency_key (chosen by the shop). Returns the new order id (str).
-   A repeated call with the same key and the same parameters returns the same order; a key belongs to one set of parameters. Calls of one shop with one key never overlap.
+   A repeated call with the same key and the same parameters returns the same order; a key belongs to one set of parameters, other parameters are refused. Calls of one shop with one key never overlap.
 2. `provider_webhook(body, store, cfg)` - the payment provider reports a payment. Fields: order_id, amount, currency, status, test, sign.
    sign = sign(cfg["provider_secret"], "order_id|amount|currency|status|test"). Statuses: created, success, unsuccessful, expired.
    amount and currency are what the payer actually sent. test is "1" for the provider's public test mode, otherwise "0".
@@ -24,5 +24,7 @@ Already available as globals (do not import or define them): `Decimal`, `ROUND_U
    Orders in currency "TON" are paid with TON, orders in "USDT" with USDT. A transfer of at least the order amount pays a pending or expired order,
    and the shop's balance gets the amount received, rounded down to a cent. Return 202 if the transaction must be shown to us again later.
 
-Return 200 on success (except create_order, return_page and the 202 above) and a 4xx integer on refusal.
+Return 200 on success (except create_order, return_page and the 202 above) and a 4xx integer on refusal. A refused request changes nothing.
+A genuine webhook that does not pay the order (another amount or currency) may be answered with 200 or 4xx; the order and the balance stay as they were.
+A crash is never a refusal: an exception that leaves a function counts as a failure.
 Order statuses: pending, paid, expired, cancelled.

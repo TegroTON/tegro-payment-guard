@@ -16,3 +16,7 @@ jobs:
           cd shield
           python judge.py < reference.py | tee out.txt
           grep -q '"failed": \[\]' out.txt
+      - name: Broken code never gets a green check
+        run: cd shield && python test_judge.py
+      - name: The README example works as shown
+        run: python examples/demo/run.py
