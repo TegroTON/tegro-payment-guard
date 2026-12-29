@@ -12,22 +12,38 @@ What we learned about protecting payments at [Tegro.Money](https://tegro.money),
 
 ## Quick start
 
-In [Claude Code](https://code.claude.com/docs):
+Works with **Codex, Claude Code, Cursor, Gemini CLI** and other assistants that support the open [Agent Skills](https://agentskills.io) format:
+
+```bash
+npx skills add TegroTON/tegro-payment-guard
+```
+
+Then ask: **"Check my payment code with tegro-payment-guard."** The skill plays all three roles below by itself.
+
+<details>
+<summary><b>Separate agents in Claude Code</b></summary>
+
+The plugin installs the skill and the agents together:
 
 ```
 /plugin marketplace add TegroTON/tegro-payment-guard
 /plugin install tegro-payment-guard@tegro
 ```
+</details>
 
-Then ask: **"Check my payment code with tegro-payment-guard."**
+<details>
+<summary><b>By hand, any assistant</b></summary>
 
-Another assistant that reads `SKILL.md`? Copy [`skills/tegro-payment-guard`](skills/tegro-payment-guard/SKILL.md) into its skills folder.
+Give it the file [`SKILL.md`](skills/tegro-payment-guard/SKILL.md), or copy its folder to `.agents/skills/` in your project.
+</details>
 
 ## Three agents
 
+In Claude Code they can run as separate agents; elsewhere the skill goes through the roles one by one.
+
 | Agent | What it does | Can change |
 |---|---|---|
-| [Auditor](agents/tegro-payment-auditor.md) | Finds where money or an order status can go wrong | Nothing, read-only |
+| [Auditor](agents/tegro-payment-auditor.md) | Finds where money or an order status can go wrong | Nothing |
 | [Tester](agents/tegro-payment-tester.md) | Proves each finding with a test | Test files |
 | [Fixer](agents/tegro-payment-fixer.md) | Makes the smallest fix and repeats the tests, up to four rounds | Your code; never commits or deploys |
 
@@ -45,7 +61,7 @@ Another assistant that reads `SKILL.md`? Copy [`skills/tegro-payment-guard`](ski
 | Folder | Contents |
 |---|---|
 | [`skills/`](skills/tegro-payment-guard/SKILL.md) | The questions to ask of any code that moves money |
-| [`agents/`](agents) | The three agents |
+| [`agents/`](agents) | The three roles as separate Claude Code agents |
 | [`shield/`](shield) | [Task](shield/spec.md), [45 checks](shield/judge.py) and a [reference module](shield/reference.py) that passes them |
 | [`examples/`](examples) | 21 pairs of safe and unsafe handlers, also a [dataset on Hugging Face](https://huggingface.co/datasets/Tegro/payment-guard) |
 

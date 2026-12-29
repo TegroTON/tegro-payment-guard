@@ -41,6 +41,12 @@ Go through every handler that can change a balance or an order status and answer
 For each handler write a test for the honest flow and one test per question above: wrong signature, half the amount, same event twice,
 two events at once, late event, fake token. Fix, run again, repeat until nothing fails. Report what was tested and what was not.
 
+## Three roles
+Work as three separate passes. If your tool has the agents `tegro-payment-auditor`, `tegro-payment-tester` and `tegro-payment-fixer`, use them; otherwise take the roles in turn.
+1. **Auditor**: read only. Answer sections 1-4 and list findings. When asked only to check or review, stop here.
+2. **Tester**: write the tests of section 5 against a local or in-memory database. Change test files only.
+3. **Fixer**: smallest fix for one confirmed finding at a time, then all payment tests again, four rounds at most. Never weaken a test, commit or deploy.
+
 ## Report format
 `severity | file:line | what an outsider can do | smallest fix`. No finding without a concrete scenario. Say so when the code is fine.
 Never print secrets, never send real payments, never run tests against a live system without the owner's permission.
