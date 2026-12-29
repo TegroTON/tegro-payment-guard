@@ -8,7 +8,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
-        with: { python-version: "3.12" }
+        with: { python-version: "3.15" }
       - name: Every example label is proved
         run: cd examples && python check.py && git diff --exit-code data
       - name: The reference module passes all checks
