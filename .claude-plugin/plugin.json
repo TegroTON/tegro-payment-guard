@@ -1,0 +1,10 @@
+{
+  "name": "tegro-payment-guard",
+  "version": "0.1.0",
+  "description": "Skill and three agents that review, test and fix code that accepts payments: webhooks, TON and USDT deposits, withdrawals, refunds.",
+  "author": { "name": "Tegro", "url": "https://tegro.money" },
+  "homepage": "https://github.com/TegroTON/tegro-payment-guard",
+  "repository": "https://github.com/TegroTON/tegro-payment-guard",
+  "license": "MIT",
+  "keywords": ["payments", "security", "webhook", "ton", "usdt"]
+}
